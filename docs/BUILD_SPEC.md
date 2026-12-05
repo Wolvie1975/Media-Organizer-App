@@ -12,14 +12,16 @@ Media Organizer is a native Rust desktop app, backed by a Rust background servic
 
 ### Environment
 
-- **Server:** Fedora 45, Plex Media Server, two data drives, detected automatically (see Drive detection).
+- **Server:** Fedora 45 with GNOME (Wayland), Plex Media Server running in Docker, two data drives, detected automatically (see Drive detection).
+- **Drive layout:** one drive holds movies, the other holds TV shows. A movie on the TV drive, or an episode on the movie drive, is a problem.
 - **Library size:** about 1,937 movies and 136 TV series. Estimated 10,000 to 15,000 video and subtitle files in total.
-- **Content:** mostly movies and TV. Video `mkv mp4 m4v avi mov wmv ts m2ts webm mpg mpeg`; subtitles `srt ass ssa sub idx vtt`.
+- **Content:** mostly movies and TV. Video `mkv mp4 m4v avi mov wmv ts m2ts webm mpg mpeg`; subtitles `srt ass ssa sub idx vtt`. No intentional duplicate versions (e.g. 1080p plus 4K) and no extras on disk; Plex supplies extras itself.
 - **Where the app runs:** on the server's desktop, or on another Linux PC on the home network. Both talk to the same service.
+- **Development:** done on Windows; the only deployment target is the Fedora server (see Developing on Windows).
 
 ### Not in v1
 
-Moving, renaming or deleting files (any media management); music and photo libraries; Windows/macOS builds; editing Plex's database; downloading metadata from the internet (posters come from Plex only); remote access from outside the home network; multiple users.
+Moving, renaming or deleting files (any media management); music and photo libraries; shipping Windows/macOS builds (Windows is used for development only); tray icon (GNOME has none without an extension); editing Plex's database; downloading metadata from the internet (posters come from Plex only); remote access from outside the home network; multiple users.
 
 ## 2. Architecture
 
@@ -32,8 +34,20 @@ Two programs share one Rust workspace:
  Desktop app  ──HTTP/JSON + token──▶  mediaorgd  ──▶  SQLite catalog
  (server or LAN PC)                      │
                                          ├──▶  /mnt/media1, /mnt/media2  (inotify + scans)
-                                         └──▶  Plex local API (localhost:32400)
+                                         └──▶  Plex local API (localhost:32400, Docker)
 ```
+
+### Developing on Windows
+
+Development happens on Windows; only Fedora is deployed to. This affects the build:
+
+- **Linux-only code is isolated** behind `#[cfg(target_os = "linux")]` in one `platform` module in `service`: `/proc/self/mountinfo` parsing, `/dev/disk/by-uuid` lookup, systemd/journald, and `xdg-open` in the app. On Windows the module compiles to a fallback: drives come only from settings, a drive counts as mounted if its root exists, and Open folder uses `explorer`.
+- **Logic stays portable.** The mountinfo parser takes text, not a file path, so its tests run on Windows against sample files. Parser, catalog, checks and API tests run on both systems.
+- **The service runs on Windows for development** against a fake library folder (e.g. `D:\media-test\drive1`), with `notify` using Windows file events. The app runs on Windows and points at either the local service or the real server.
+- **Paths are stored with `/` separators.** `rel_path` is always stored with forward slashes, whatever the OS, and `abs_path` is joined with the drive root.
+- **Release builds are made on the server.** Cross-compiling the GUI from Windows to Linux isn't worth the trouble: the server builds from source (section 7).
+- **Line endings:** add a `.gitattributes` with `* text=auto eol=lf` so the systemd unit, `.desktop` file and install script keep LF endings when committed from Windows. A shell script with CRLF endings fails on Fedora.
+- **Before merging phases 2 to 5,** pull the branch on the server and run `cargo test` there, so the Linux-only code is tested too.
 
 ### Workspace layout
 
@@ -48,6 +62,8 @@ media-organizer-app/
   packaging/
     mediaorgd.service     # systemd unit
     media-organizer.desktop
+    install.sh            # creates user, dirs, config, token, sysctl, ACLs; installs binaries
+  .gitattributes          # LF line endings
   docs/BUILD_SPEC.md
 ```
 
@@ -70,44 +86,68 @@ media-organizer-app/
 
 ## 3. Service (`mediaorgd`)
 
-### Config: `/etc/mediaorg/config.toml`
+### Config
+
+Config is split in two files. The bootstrap file is written once by `install.sh` and the service only reads it. The settings file belongs to the service user, which writes it during drive detection and from the Settings screen.
+
+**`/etc/mediaorg/config.toml`** (root-owned, readable by `mediaorg`):
 
 ```toml
 [api]
-listen = "0.0.0.0:8740"           # LAN only; firewall the port to the local subnet
-token  = "generated-on-install"
+listen = "127.0.0.1:8740"         # install.sh sets "0.0.0.0:8740" if the app will run on another PC
+token  = "…"                      # random 32 bytes, hex, generated by install.sh
+```
 
+**`/var/lib/mediaorg/settings.toml`** (owned by `mediaorg`; created with defaults on first start):
+
+```toml
 # Drives are detected on first start and written here; the user can rename,
 # add or remove them in Settings.
 [[drive]]
 label = "drive1"
 root  = "/mnt/media1"          # example; filled in by detection
 uuid  = "…"                    # filesystem UUID, so a drive is recognized even if its mount point changes
-removable = false
+role  = "movies"               # movies | tv | mixed; suggested by detection from the folders found
+removable = false              # "may be unplugged": an unmounted drive shows as offline rather than as an error
 
 [library]
 movie_dirs = ["Movies"]
 tv_dirs    = ["TV Shows"]
 extensions = ["mkv","mp4","m4v","avi","mov","wmv","ts","m2ts","webm","mpg","mpeg","srt","ass","ssa","sub","idx","vtt"]
-ignore     = ["**/.Trash-*","**/lost+found","**/Sample","**/*sample*"]
+ignore     = ["**/.Trash-*","**/lost+found","**/Sample/**","**/*-sample.*","**/sample.*"]
 
 [scan]
 watch_live = true
 full_scan  = "03:00"               # daily local time; "manual" to disable
 
+[activity]
+keep_days = 90                     # older activity rows are pruned daily
+
 [plex]
 enabled = false
-url     = "http://localhost:32400"
-token   = ""
+url     = "http://localhost:32400" # the Docker container must use host networking or publish port 32400
+
+# Plex runs in Docker, so it sees container paths, not host paths.
+# Mappings are suggested automatically (see Plex integration) and confirmed in Settings.
+[[plex.path_map]]
+container = "/data/movies"     # example
+host      = "/mnt/media1/Movies"
+
+[open_folder]
+# Only for the app on another PC; see Library detail panel.
+# map = [{ server = "/mnt/media1", client = "smb://plexbox/media1" }]
 ```
 
-Catalog: `/var/lib/mediaorg/catalog.db`. Runs as a dedicated `mediaorg` user with read-only access to the drives (for example via group membership or ACLs). It never writes to the media drives.
+The Plex token is kept in the catalog's `secrets` table, not in `settings.toml`.
+
+Catalog: `/var/lib/mediaorg/catalog.db`. Runs as a dedicated `mediaorg` user with read-only access to the drives (set by `install.sh` with `setfacl -R -m u:mediaorg:rX` and a default ACL on each drive root). It never writes to the media drives.
 
 ### Catalog schema
 
 ```sql
 CREATE TABLE drives (
-  id INTEGER PRIMARY KEY, label TEXT UNIQUE NOT NULL, root TEXT NOT NULL, uuid TEXT,
+  id INTEGER PRIMARY KEY, label TEXT UNIQUE NOT NULL, root TEXT NOT NULL, uuid TEXT UNIQUE,
+  role TEXT NOT NULL DEFAULT 'mixed',   -- movies | tv | mixed (mirrors settings.toml)
   total_bytes INTEGER, free_bytes INTEGER, mounted INTEGER NOT NULL, last_scan TEXT
 );
 CREATE TABLE files (
@@ -117,6 +157,7 @@ CREATE TABLE files (
   ext TEXT NOT NULL,
   kind TEXT NOT NULL,              -- movie | episode | subtitle | unknown
   title_key TEXT,                  -- normalized for matching
+  title_id TEXT,                   -- stable title identity, see Title IDs
   title TEXT, year INTEGER, season INTEGER, episode INTEGER, episode_end INTEGER,
   quick_hash TEXT,                 -- blake3(size + first/last 1 MiB), lazy
   plex_rating_key TEXT,            -- set when Plex has matched this file
@@ -125,35 +166,57 @@ CREATE TABLE files (
 );
 CREATE TABLE plex_items (           -- cached from Plex, refreshed after scans
   rating_key TEXT PRIMARY KEY, kind TEXT, title TEXT, year INTEGER,
-  show_title TEXT, season INTEGER, episode INTEGER, file_path TEXT,
+  show_title TEXT, season INTEGER, episode INTEGER,
   thumb TEXT, view_count INTEGER, last_viewed_at INTEGER
 );
+CREATE TABLE plex_parts (           -- one Plex item can have several files (versions, parts)
+  id INTEGER PRIMARY KEY,
+  rating_key TEXT NOT NULL REFERENCES plex_items(rating_key) ON DELETE CASCADE,
+  plex_path TEXT NOT NULL,         -- as Plex sees it (container path)
+  host_path TEXT,                  -- after path_map; NULL if no mapping applies
+  size_bytes INTEGER
+);
 CREATE TABLE problems (
-  id INTEGER PRIMARY KEY, kind TEXT NOT NULL, title_key TEXT,
+  id INTEGER PRIMARY KEY, kind TEXT NOT NULL, title_id TEXT,
+  fingerprint TEXT UNIQUE NOT NULL, -- blake3(kind + title_id + sorted subject), see Checks
   detail TEXT NOT NULL, file_ids TEXT, created TEXT NOT NULL, dismissed INTEGER DEFAULT 0
 );
 CREATE TABLE activity (
   id INTEGER PRIMARY KEY, at TEXT NOT NULL, kind TEXT NOT NULL, message TEXT NOT NULL
 );
-CREATE INDEX idx_files_title ON files(title_key);
-CREATE INDEX idx_files_show  ON files(title_key, season, episode);
+CREATE TABLE secrets (key TEXT PRIMARY KEY, value TEXT NOT NULL);  -- Plex token
+CREATE INDEX idx_files_title ON files(title_id);
+CREATE INDEX idx_files_show  ON files(title_id, season, episode);
+CREATE INDEX idx_plex_parts_host ON plex_parts(host_path);
+CREATE INDEX idx_activity_at ON activity(at);
 ```
+
+### Title IDs
+
+`title_key` alone is not unique: *Dune* (1984) and *Dune* (2021) share it. Every title gets a `title_id`, used in API paths and problems:
+
+- Movie: `m-<title_key with spaces as hyphens>-<year>`, e.g. `m-alien-1979`; with no year, `m-<key>-0`.
+- Show: `s-<title_key with spaces as hyphens>`, e.g. `s-breaking-bad`.
+- Unknown files have no `title_id` and appear only in Problems and reports.
 
 ### Drive detection
 
 The owner should not have to type mount points.
 
 1. On first start (and when "Detect drives" is pressed in Settings), read `/proc/self/mountinfo` and list real filesystems (ext4, xfs, btrfs, ntfs, exfat and similar), skipping system mounts (`/`, `/boot`, `/home`, `/var`, `/proc`, `/sys`, `/run`, tmpfs, overlay, snap/flatpak).
-2. If Plex is configured, read each library's folder locations from `GET /library/sections` and keep only the mounts that contain those folders. This finds the media drives exactly.
-3. Without Plex, keep mounts that contain a folder matching `movie_dirs`/`tv_dirs`, or more than 100 video files in the top 3 levels.
-4. Record each drive's filesystem UUID (from `/dev/disk/by-uuid`), so it is recognized even if its mount point changes after a reboot.
-5. Show the detected drives in Settings for the owner to confirm, rename or remove. The `movie_dirs`/`tv_dirs` folder names are suggested from what Plex or the scan finds.
+2. Keep mounts that contain a folder matching `movie_dirs`/`tv_dirs`, or more than 100 video files in the top 3 levels. If Plex is configured and `path_map` entries exist, also keep the mounts holding the mapped host folders. Plex runs in Docker, so its own folder paths are container paths and can't be used directly.
+3. Record each drive's filesystem UUID (from `/dev/disk/by-uuid`), so it is recognized even if its mount point changes after a reboot.
+4. Suggest each drive's `role`: `movies` if it holds only movie folders, `tv` if only TV folders, otherwise `mixed`.
+5. Show the detected drives in Settings for the owner to confirm, rename, change the role or remove. The `movie_dirs`/`tv_dirs` folder names are suggested from what the scan finds.
 
 ### Scanning and watching
 
 - **Full scan** walks each mounted drive, upserts changed files (size or mtime differ), and removes rows not seen. Runs at startup, on the schedule, and on "Rescan now".
 - **Live watching** uses `notify` on each drive root. Debounce events for 2 s, then update affected paths. Large libraries may need `fs.inotify.max_user_watches` raised; the installer sets it via `/etc/sysctl.d/`.
-- **Unmounted drive safety:** if a root is missing or empty, mark the drive `mounted = 0`, log an activity entry, and **never** delete its rows.
+- **Unmounted drive safety:** before every scan, and when the watcher reports the root gone, check `/proc/self/mountinfo` for a mount with the drive's UUID. Don't just test whether the root folder exists: when a drive is unplugged, its mount point usually remains as an empty folder on the system disk.
+  - If the UUID isn't mounted, mark the drive `mounted = 0`, log an activity entry, skip it, and **never** delete its rows.
+  - If the UUID is mounted at a different path, update `root` and log it.
+  - As a second guard, if a mounted drive's scan finds no files at all while the catalog has files for it, treat it as unmounted.
 - Never follow symlinks out of a root. Unreadable paths are logged and skipped.
 - Performance target (about 15,000 files): first full scan under 2 minutes, unchanged rescan under 10 s, live change visible in the app within 5 s.
 
@@ -171,18 +234,27 @@ The owner should not have to type mount points.
 | --- | --- |
 | `duplicate` | Same movie `title_key`+year, or same show+season+episode, in 2+ places. "Exact copy" if size and `quick_hash` match. |
 | `split_show` | One show with files on both drives. |
-| `missing_episode` | Gaps between lowest and highest episode found in a season. |
+| `wrong_drive` | A movie on a drive with role `tv`, or an episode on a drive with role `movies`. Skipped for `mixed` drives. |
+| `missing_episode` | Gaps between lowest and highest episode found in a season. Known limit: episodes missing before the first or after the last file on disk are not detected. |
 | `naming` | Movie with no year, episode with no code, video outside movie/TV dirs. |
 | `orphan_subtitle` | Subtitle with no video of the same base name in its folder. |
-| `plex_unmatched` | (Plex on) video on disk with no Plex item for its path. |
-| `plex_missing` | (Plex on) Plex item whose file is not in the catalog. |
+| `plex_unmatched` | (Plex on) video on disk with no `plex_parts.host_path` equal to its absolute path. |
+| `plex_missing` | (Plex on) Plex part whose `host_path` is not in the catalog. Parts with no mapping are reported once as a Settings warning ("set up Plex path mapping"), not one problem per file. |
+
+**Keeping dismissals.** Each problem has a `fingerprint`: blake3 of its kind, `title_id` and subject. The subject is the sorted `rel_path`s of the files involved, or for `missing_episode` the season and the missing episode numbers. After each check run, problems are upserted by fingerprint (keeping `dismissed` and `created`), and rows whose fingerprint no longer occurs are deleted. A dismissed problem stays dismissed until its files change.
 
 ### Plex integration (optional)
 
 All calls send `X-Plex-Token`. Strictly read-only.
 
-- `GET /library/sections`: find movie and TV libraries and their folder locations; used by drive detection and to suggest `movie_dirs`/`tv_dirs`.
-- `GET /library/sections/{id}/all` (and episode listings for shows): fill `plex_items`, including `thumb`, `viewCount`, `lastViewedAt`, and media file paths.
+- `GET /library/sections`: find movie and TV libraries and their folder locations (container paths).
+- `GET /library/sections/{id}/all` (and episode listings for shows): fill `plex_items`, including `thumb`, `viewCount`, `lastViewedAt`, and every `Media`/`Part` as a row in `plex_parts`.
+- **Path mapping (Plex in Docker).** Plex reports container paths such as `/data/movies/Alien (1979)/Alien (1979).mkv`. To suggest a mapping for each section location:
+  1. Take up to 50 of its part paths.
+  2. Find catalog files whose `rel_path` ends with the same last two path components and has the same size.
+  3. The differing prefixes give a `container` → `host` pair. If at least 90% of the sample agree, show it in Settings for one-click confirmation.
+
+  Once confirmed, `host_path` is filled for every part. Documented manual fallback: `docker inspect <container>` lists the volume mounts.
 - Posters: the service fetches `thumb` images once, resizes to 300 px wide, caches in `/var/lib/mediaorg/posters/`, and serves them to the app.
 
 ### Reports
@@ -198,14 +270,15 @@ All calls send `X-Plex-Token`. Strictly read-only.
 | `GET /status` | Service version, uptime, watching state, last scan, counts. |
 | `GET /drives` | Drives with size, free, mounted, file counts, space by category. |
 | `GET /titles?q=&kind=&drive=&problems=&page=` | Library grid: movies and shows grouped as titles. |
-| `GET /titles/{key}` | Title detail: locations per drive, seasons, files, problems, Plex info. |
-| `GET /posters/{key}` | Cached poster image. |
+| `GET /titles/{title_id}` | Title detail: locations per drive, seasons, files, problems, Plex info. |
+| `GET /posters/{title_id}` | Cached poster image. |
 | `GET /problems?kind=` · `POST /problems/{id}/dismiss` | Problems list. |
 | `GET /activity?limit=` | Recent activity. |
 | `POST /scan` | Start a full scan. |
 | `POST /drives/detect` | Re-run drive detection and return candidates. |
 | `GET /reports/{kind}?format=csv\|html` | Download a report. |
-| `GET /settings` · `PUT /settings` · `POST /plex/test` | Settings screen. |
+| `GET /settings` · `PUT /settings` · `POST /plex/test` | Settings screen (writes `settings.toml`; the Plex token is write-only and never returned). |
+| `GET /plex/path-map/suggest` | Suggested container → host path mappings. |
 
 ## 4. Desktop app (`mediaorg`)
 
@@ -215,10 +288,10 @@ Dark theme by default, one window with a left sidebar. First launch asks for the
 | --- | --- |
 | **Overview** | Search box (jumps to Library results), one card per drive (path, used/total bar, movie and show counts), quick results, problem counts by kind, last scan time. |
 | **Library** | Filters: All, Movies, TV, each drive, Has problems. Poster grid (Plex posters, or a coloured tile with initials if Plex is off). Title, year or season count, drive badge (drive1, drive2, both, split). Clicking a title opens a detail panel (see below). |
-| **Drives** | Per drive: used/total and a block map of space by Movies, each large show, other TV and free. A "Needs attention" panel (split shows, exact duplicates with the space they use) with **Show files** linking to the title. Recent activity list. |
+| **Drives** | Per drive: used/total and a block map of space by Movies, each large show (any show using 1% or more of the drive), other TV and free. A "Needs attention" panel (split shows, exact duplicates with the space they use) with **Show files** linking to the title. Recent activity list. |
 | **Problems** | Table of all problems with kind filter, title, detail, Dismiss, a link to the title, and **Export** (CSV or HTML). |
 | **Activity** | Chronological log: files added/removed, drives mounted/unmounted, scans, errors. |
-| **Settings** | Drives (detected list, mounted status, Detect drives, rename/remove, "may be unplugged"), Background service (status, live watching, full scan schedule, last scan, Rescan now), Library rules, Plex (address, token, Test connection), Reports (export inventory and problem reports, optional weekly summary), Appearance and about (theme, start in tray, version, catalog size, back up catalog). |
+| **Settings** | Drives (detected list, mounted status, Detect drives, rename/remove, role, "may be unplugged"), Background service (status, live watching, full scan schedule, last scan, Rescan now), Library rules, Plex (address, token, Test connection, path mappings with suggestions), Open folder mapping (app on another PC only), Reports (export inventory and problem reports, optional weekly summary), Appearance and about (theme, version, catalog size, back up catalog). |
 
 **Library detail panel: exact file locations.** Selecting a title must show where every file is, not just the folder:
 
@@ -227,38 +300,50 @@ Dark theme by default, one window with a left sidebar. First launch asks for the
 - For a show: season chips (S01, S02, ...); picking a season lists every episode file with the same details, and each season shows which drive it is on.
 - Selecting a file highlights it and shows its full path in a copyable box.
 - **Copy full path** copies the selected file's path. **Open folder** opens the containing folder in the file manager (`xdg-open`) when the app runs on the server; on another PC it is hidden unless a path mapping (e.g. `/mnt/media1` to `smb://plexbox/media1`) is set in Settings.
-- `GET /titles/{key}` returns all of this, including `abs_path` for each file.
+- `GET /titles/{title_id}` returns all of this, including `abs_path` for each file.
 
 The app must stay responsive: all API calls are async, the grid loads in pages, posters load lazily.
 
 ## 5. Build phases
 
-Each phase ends merged to `main` with CI green (`cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`).
+There is no CI. Each phase ends with a PR merged into `development`, after these pass locally on Windows: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`. For phases 2 to 5, `cargo test` must also pass on the Fedora server (see Developing on Windows).
 
-1. **Foundation.** Workspace, `core` parser and catalog with migrations, parser test table of 40+ real-world names, CI. *Done when:* `cargo test` passes on the parser and catalog.
-2. **Service: detect, scan, watch, API.** Drive detection, full scan, live watching, unmounted-drive safety, checks, API endpoints, systemd unit. *Done when:* the service runs on the server, catalogs both drives, and `curl /titles?q=alien` returns the right drive and path.
+1. **Foundation.** Workspace, `.gitattributes`, `core` parser and catalog with migrations, parser test table of 40+ real-world names (including tricky titles such as `2001 A Space Odyssey (1968)` and `1917 (2019)`). *Done when:* `cargo test` passes on the parser and catalog.
+2. **Service: detect, scan, watch, API.** Drive detection, full scan, live watching, unmounted-drive safety, checks (including `wrong_drive` and fingerprints), API endpoints, systemd unit. *Done when:* the service runs on the server, catalogs both drives, and `curl /titles?q=alien` returns the right drive and path.
 3. **Desktop app: read-only screens.** Overview, Library, Drives (map only), Problems, Activity, Settings (view and save). *Done when:* the owner finds any title and its folder from the app, on the server and from another PC.
-4. **Plex.** Section discovery, item sync, posters, `plex_unmatched`/`plex_missing` checks, Test connection. *Done when:* Library shows Plex posters and Problems lists items Plex didn't match.
-5. **Reports and polish.** CSV and HTML reports, Export buttons, optional weekly summary, packaging (`.desktop` file, systemd unit, install script). *Done when:* the owner exports a duplicates report and a full inventory, and a fresh install on the server works by following section 7.
+4. **Plex.** Section discovery, item and part sync, Docker path-map suggestion, posters, `plex_unmatched`/`plex_missing` checks, Test connection. *Done when:* Library shows Plex posters and Problems lists items Plex didn't match.
+5. **Reports and polish.** CSV and HTML reports, Export buttons, optional weekly summary, packaging (`.desktop` file, systemd unit, `install.sh`). *Done when:* the owner exports a duplicates report and a full inventory, and a fresh install on the server works by following section 7.
 
 ## 6. Testing
 
-- Unit: parser (table-driven), title normalization, each check rule, drive detection against sample `mountinfo` files.
-- Integration: build a fake two-drive library in a temp dir with `tempfile`, run the service in-process, assert API responses; unmount one fake drive between scans and confirm rows remain.
-- Plex: mock its responses with recorded JSON fixtures (`wiremock`).
+- Unit: parser (table-driven), title normalization, title IDs, each check rule, problem fingerprints (a dismissed problem survives a rescan), drive detection against sample `mountinfo` text (runs on Windows too).
+- Integration: build a fake two-drive library in a temp dir with `tempfile`, run the service in-process, assert API responses; take one fake drive offline between scans and confirm rows remain.
+- Plex: mock its responses with recorded JSON fixtures (`wiremock`), using container paths, and check that the path-map suggestion finds the right mapping.
 - Read-only guarantee: a test runs a full scan and checks over a fake library and asserts no file's content, name or mtime changed.
 - Manual: run on the real server for a few days and compare counts with Plex.
 
 ## 7. Install
 
+On the Fedora server, from a clone of the repo:
+
 ```bash
-sudo dnf install rust cargo gcc pkgconf-pkg-config sqlite-devel
+sudo dnf install rust cargo gcc pkgconf-pkg-config acl \
+  libxkbcommon-devel wayland-devel fontconfig-devel   # GUI libraries; check iced's current requirements
 cargo build --release
-sudo install -m755 target/release/mediaorgd /usr/local/bin/
-sudo install -m644 packaging/mediaorgd.service /etc/systemd/system/
-sudo systemctl enable --now mediaorgd
-install -m755 target/release/mediaorg ~/.local/bin/
+sudo packaging/install.sh            # add --lan if the app will run on another PC
 ```
+
+`install.sh` is idempotent and does the following:
+
+1. Creates the system user: `useradd --system --no-create-home mediaorg`.
+2. Creates `/etc/mediaorg/` and `/var/lib/mediaorg/{posters,reports}` (the latter owned by `mediaorg`).
+3. Writes `/etc/mediaorg/config.toml` if it doesn't exist, with a random token (`openssl rand -hex 32`) and `listen = "127.0.0.1:8740"`, or `0.0.0.0:8740` with `--lan`. It prints the token for the app's first launch.
+4. Sets `fs.inotify.max_user_watches = 524288` in `/etc/sysctl.d/90-mediaorg.conf` and applies it.
+5. Grants read access on each drive root it finds (asking for confirmation first): `setfacl -R -m u:mediaorg:rX <root>` and `setfacl -d -m u:mediaorg:rX <root>`. Re-run it after adding a drive.
+6. Installs `mediaorgd` to `/usr/local/bin/` and the systemd unit, then `systemctl enable --now mediaorgd`.
+7. Installs `mediaorg` to `~/.local/bin/` and `media-organizer.desktop` to `~/.local/share/applications/` for the invoking user.
+
+Plex in Docker: the container must use `--network host` or publish `32400`, so the service can reach `http://localhost:32400`.
 
 Open port 8740 to the local subnet only if the app will run on another PC:
 `sudo firewall-cmd --permanent --add-rich-rule='rule family=ipv4 source address=192.168.1.0/24 port port=8740 protocol=tcp accept'` (adjust the subnet), then `sudo firewall-cmd --reload`.
@@ -269,3 +354,9 @@ Open port 8740 to the local subnet only if the app will run on another PC:
 - **GUI toolkit:** `iced`.
 - **Drives:** detected automatically (mounts + Plex library folders + filesystem UUID), confirmed in Settings.
 - **Size:** about 1,937 movies and 136 TV series, estimated 10,000 to 15,000 files.
+- **Drive roles:** one movie drive and one TV drive; content on the wrong drive is a `wrong_drive` problem.
+- **Duplicates:** no intentional multiple versions, so every duplicate is a problem. No extras on disk.
+- **Plex:** runs in Docker; container paths are mapped to host paths, with mappings suggested automatically.
+- **Platform:** developed on Windows, deployed only to Fedora 45 GNOME. Linux-only code sits behind `cfg`; release builds are made on the server.
+- **Workflow:** no CI; PRs into `development`, checks run locally (and on the server for phases 2 to 5).
+- **No tray icon** in v1 (GNOME has none by default).
