@@ -214,11 +214,20 @@ Dark theme by default, one window with a left sidebar. First launch asks for the
 | Screen | v1 contents |
 | --- | --- |
 | **Overview** | Search box (jumps to Library results), one card per drive (path, used/total bar, movie and show counts), quick results, problem counts by kind, last scan time. |
-| **Library** | Filters: All, Movies, TV, each drive, Has problems. Poster grid (Plex posters, or a coloured tile with initials if Plex is off). Title, year or season count, drive badge (drive1, drive2, both, split). Clicking a title opens a side panel: size, every folder it lives in, season completeness, problems, **Copy path** and **Show all files**. |
+| **Library** | Filters: All, Movies, TV, each drive, Has problems. Poster grid (Plex posters, or a coloured tile with initials if Plex is off). Title, year or season count, drive badge (drive1, drive2, both, split). Clicking a title opens a detail panel (see below). |
 | **Drives** | Per drive: used/total and a block map of space by Movies, each large show, other TV and free. A "Needs attention" panel (split shows, exact duplicates with the space they use) with **Show files** linking to the title. Recent activity list. |
 | **Problems** | Table of all problems with kind filter, title, detail, Dismiss, a link to the title, and **Export** (CSV or HTML). |
 | **Activity** | Chronological log: files added/removed, drives mounted/unmounted, scans, errors. |
 | **Settings** | Drives (detected list, mounted status, Detect drives, rename/remove, "may be unplugged"), Background service (status, live watching, full scan schedule, last scan, Rescan now), Library rules, Plex (address, token, Test connection), Reports (export inventory and problem reports, optional weekly summary), Appearance and about (theme, start in tray, version, catalog size, back up catalog). |
+
+**Library detail panel: exact file locations.** Selecting a title must show where every file is, not just the folder:
+
+- Summary: kind, size, drive(s), episode count, problems.
+- For a movie: each video file with its **full absolute path** (e.g. `/mnt/media1/Movies/Alien (1979)/Alien (1979).mkv`), drive, size, modified date, quality parsed from the name (e.g. 1080p) and any paired subtitle files.
+- For a show: season chips (S01, S02, ...); picking a season lists every episode file with the same details, and each season shows which drive it is on.
+- Selecting a file highlights it and shows its full path in a copyable box.
+- **Copy full path** copies the selected file's path. **Open folder** opens the containing folder in the file manager (`xdg-open`) when the app runs on the server; on another PC it is hidden unless a path mapping (e.g. `/mnt/media1` to `smb://plexbox/media1`) is set in Settings.
+- `GET /titles/{key}` returns all of this, including `abs_path` for each file.
 
 The app must stay responsive: all API calls are async, the grid loads in pages, posters load lazily.
 
