@@ -31,6 +31,39 @@ pub fn card(theme: &Theme) -> container::Style {
     }
 }
 
+/// A card that opens something: the card look, with a highlighted border on hover.
+pub fn card_button(theme: &Theme, status: button::Status) -> button::Style {
+    let p = theme.extended_palette();
+    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+    button::Style {
+        background: Some(Background::Color(p.background.weak.color)),
+        text_color: p.background.base.text,
+        border: Border {
+            radius: 10.0.into(),
+            width: 1.0,
+            color: if hovered {
+                p.primary.base.color
+            } else {
+                p.background.strong.color
+            },
+        },
+        ..Default::default()
+    }
+}
+
+/// A card picked from elsewhere (a drive opened from Overview).
+pub fn card_focused(theme: &Theme) -> container::Style {
+    let p = theme.extended_palette();
+    container::Style {
+        border: Border {
+            radius: 10.0.into(),
+            width: 2.0,
+            color: p.primary.base.color,
+        },
+        ..card(theme)
+    }
+}
+
 pub fn sidebar(theme: &Theme) -> container::Style {
     let p = theme.extended_palette();
     container::Style {

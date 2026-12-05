@@ -182,6 +182,8 @@ pub struct App {
     pub error: Option<String>,
     pub status: Option<Status>,
     pub drives: Option<Vec<DriveInfo>>,
+    /// Drive opened from an Overview card; highlighted on the Drives screen.
+    pub drive_focus: Option<String>,
     pub problems: Option<ProblemList>,
     pub activity: Option<Vec<ActivityEntry>>,
     pub overview: Overview,
@@ -206,6 +208,8 @@ pub enum Message {
     Noop,
     Tick,
     Navigate(Screen),
+    /// Open the Drives screen with this drive highlighted.
+    OpenDrive(String),
     DismissError,
     // connection
     ServerChanged(String),
@@ -320,6 +324,7 @@ impl App {
             error: None,
             status: None,
             drives: None,
+            drive_focus: None,
             problems: None,
             activity: None,
             overview: Overview::default(),
@@ -501,11 +506,17 @@ impl App {
             Message::Tick => self.refresh(),
             Message::Navigate(screen) => {
                 self.screen = screen;
+                self.drive_focus = None;
                 let mut t = vec![self.refresh()];
                 if screen == Screen::Settings && !self.settings.dirty() {
                     t.push(self.load_settings());
                 }
                 Task::batch(t)
+            }
+            Message::OpenDrive(label) => {
+                let task = self.update(Message::Navigate(Screen::Drives));
+                self.drive_focus = Some(label);
+                task
             }
             Message::DismissError => {
                 self.error = None;
@@ -1241,6 +1252,7 @@ mod tests {
             error: None,
             status: None,
             drives: None,
+            drive_focus: None,
             problems: None,
             activity: None,
             overview: Overview::default(),
@@ -1256,6 +1268,18 @@ mod tests {
 
     fn loaded(a: &mut App, s: Settings) {
         let _ = a.update(Message::SettingsLoaded(Ok(s)));
+    }
+
+    #[test]
+    fn drive_card_opens_drives_with_focus() {
+        let mut a = app("http://localhost:8740");
+        let _ = a.update(Message::OpenDrive("drive2".into()));
+        assert_eq!(a.screen, Screen::Drives);
+        assert_eq!(a.drive_focus.as_deref(), Some("drive2"));
+        // Arriving from the sidebar shows no highlight.
+        let _ = a.update(Message::Navigate(Screen::Overview));
+        let _ = a.update(Message::Navigate(Screen::Drives));
+        assert_eq!(a.drive_focus, None);
     }
 
     #[test]

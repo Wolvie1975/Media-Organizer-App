@@ -31,7 +31,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     " · not mounted"
                 };
                 cards = cards.push(
-                    card(
+                    button(
                         column![
                             row![
                                 text(&d.label).size(18),
@@ -53,7 +53,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
                         ]
                         .spacing(8),
                     )
-                    .width(Fill),
+                    .padding(16)
+                    .width(Fill)
+                    .style(style::card_button)
+                    .on_press(Message::OpenDrive(d.label.clone())),
                 );
             }
             left = left.push(cards);

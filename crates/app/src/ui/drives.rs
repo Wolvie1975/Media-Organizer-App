@@ -18,7 +18,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
         }
         Some(drives) => {
             for d in drives {
-                drives_col = drives_col.push(drive_card(d));
+                drives_col = drives_col.push(drive_card(
+                    d,
+                    app.drive_focus.as_deref() == Some(d.label.as_str()),
+                ));
             }
         }
     }
@@ -86,7 +89,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-fn drive_card(d: &DriveInfo) -> Element<'_, Message> {
+fn drive_card(d: &DriveInfo, focused: bool) -> Element<'_, Message> {
     let state = if d.mounted {
         badge("mounted", super::color(0x3fb37f))
     } else if d.removable {
@@ -201,5 +204,10 @@ fn drive_card(d: &DriveInfo) -> Element<'_, Message> {
         .spacing(12),
     )
     .width(Fill)
+    .style(if focused {
+        style::card_focused
+    } else {
+        style::card
+    })
     .into()
 }
