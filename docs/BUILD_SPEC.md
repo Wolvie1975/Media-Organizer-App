@@ -4,25 +4,28 @@ As of 2026-12-05 · Repo: [Wolvie1975/Media-Organizer-App](https://github.com/Wo
 
 ## 1. Summary
 
-Media Organizer is a native Rust desktop app, backed by a Rust background service, that shows where every movie and TV episode lives across the two drives of a Fedora 45 Plex server. It also flags duplicates, shows split across drives, missing episodes and names Plex may misread, and can fix them safely after a preview.
+Media Organizer is a native Rust desktop app, backed by a Rust background service, that shows where every movie and TV episode lives across the two drives of a Fedora 45 Plex server. It also reports duplicates, shows split across drives, missing episodes and names Plex may misread.
 
-**v1 is done when** the owner can open the app, find any title and see its drive and folder in seconds, see what fills each drive, review a list of problems, and safely reunite a split show or remove a duplicate with a preview and an undo log.
+**v1 is view and report only.** It never moves, renames or deletes media files.
+
+**v1 is done when** the owner can open the app, find any title and see its drive and folder in seconds, see what fills each drive, and review and export a report of problems.
 
 ### Environment
 
-- **Server:** Fedora 45, Plex Media Server, two data drives (mount points to confirm, e.g. `/mnt/media1`, `/mnt/media2`).
+- **Server:** Fedora 45, Plex Media Server, two data drives, detected automatically (see Drive detection).
+- **Library size:** about 1,937 movies and 136 TV series. Estimated 10,000 to 15,000 video and subtitle files in total.
 - **Content:** mostly movies and TV. Video `mkv mp4 m4v avi mov wmv ts m2ts webm mpg mpeg`; subtitles `srt ass ssa sub idx vtt`.
 - **Where the app runs:** on the server's desktop, or on another Linux PC on the home network. Both talk to the same service.
 
 ### Not in v1
 
-Music and photo libraries; Windows/macOS builds; editing Plex's database; downloading metadata from the internet (posters come from Plex only); remote access from outside the home network; multiple users.
+Moving, renaming or deleting files (any media management); music and photo libraries; Windows/macOS builds; editing Plex's database; downloading metadata from the internet (posters come from Plex only); remote access from outside the home network; multiple users.
 
 ## 2. Architecture
 
 Two programs share one Rust workspace:
 
-1. **`mediaorgd` (service)** runs on the server under systemd. It owns the SQLite catalog, watches the drives, runs scheduled full scans, talks to Plex, performs approved file moves, and serves a small HTTP JSON API on the LAN.
+1. **`mediaorgd` (service)** runs on the server under systemd. It owns the SQLite catalog, detects and watches the drives, runs scheduled full scans, reads from Plex, and serves a small HTTP JSON API on the LAN. It only needs read access to the drives.
 2. **`mediaorg` (desktop app)** is a GUI client. It reads everything through the service's API and never touches the drives or the catalog directly.
 
 ```
@@ -40,7 +43,7 @@ media-organizer-app/
   crates/
     core/                 # models, file name parser, catalog (SQLite), checks
     api/                  # shared request/response types (serde)
-    service/              # mediaorgd binary: watcher, scheduler, HTTP API, Plex, mover
+    service/              # mediaorgd binary: drive detection, watcher, scheduler, HTTP API, Plex, reports
     app/                  # mediaorg GUI binary
   packaging/
     mediaorgd.service     # systemd unit
@@ -52,7 +55,7 @@ media-organizer-app/
 
 | Purpose | Crate |
 | --- | --- |
-| GUI | `iced` (pure Rust; recommended). Alternative: `slint`. See open questions. |
+| GUI | `iced` (pure Rust; chosen) |
 | HTTP server (service) | `axum` + `tokio` |
 | HTTP client (app, Plex) | `reqwest` |
 | Database | `rusqlite` (`bundled`) with `r2d2` or a single writer task |
@@ -74,14 +77,12 @@ media-organizer-app/
 listen = "0.0.0.0:8740"           # LAN only; firewall the port to the local subnet
 token  = "generated-on-install"
 
+# Drives are detected on first start and written here; the user can rename,
+# add or remove them in Settings.
 [[drive]]
 label = "drive1"
-root  = "/mnt/media1"
-removable = false
-
-[[drive]]
-label = "drive2"
-root  = "/mnt/media2"
+root  = "/mnt/media1"          # example; filled in by detection
+uuid  = "…"                    # filesystem UUID, so a drive is recognized even if its mount point changes
 removable = false
 
 [library]
@@ -98,20 +99,15 @@ full_scan  = "03:00"               # daily local time; "manual" to disable
 enabled = false
 url     = "http://localhost:32400"
 token   = ""
-refresh_after_moves = true
-
-[safety]
-allow_cross_drive_moves = false
-undo_dir = "/var/lib/mediaorg/undo"
 ```
 
-Catalog: `/var/lib/mediaorg/catalog.db`. Runs as a dedicated `mediaorg` user with read access to both drives, plus write access only if moves are enabled.
+Catalog: `/var/lib/mediaorg/catalog.db`. Runs as a dedicated `mediaorg` user with read-only access to the drives (for example via group membership or ACLs). It never writes to the media drives.
 
 ### Catalog schema
 
 ```sql
 CREATE TABLE drives (
-  id INTEGER PRIMARY KEY, label TEXT UNIQUE NOT NULL, root TEXT NOT NULL,
+  id INTEGER PRIMARY KEY, label TEXT UNIQUE NOT NULL, root TEXT NOT NULL, uuid TEXT,
   total_bytes INTEGER, free_bytes INTEGER, mounted INTEGER NOT NULL, last_scan TEXT
 );
 CREATE TABLE files (
@@ -139,13 +135,19 @@ CREATE TABLE problems (
 CREATE TABLE activity (
   id INTEGER PRIMARY KEY, at TEXT NOT NULL, kind TEXT NOT NULL, message TEXT NOT NULL
 );
-CREATE TABLE moves (
-  id INTEGER PRIMARY KEY, created TEXT, status TEXT,   -- planned|running|done|failed|undone
-  plan_json TEXT NOT NULL, undo_path TEXT
-);
 CREATE INDEX idx_files_title ON files(title_key);
 CREATE INDEX idx_files_show  ON files(title_key, season, episode);
 ```
+
+### Drive detection
+
+The owner should not have to type mount points.
+
+1. On first start (and when "Detect drives" is pressed in Settings), read `/proc/self/mountinfo` and list real filesystems (ext4, xfs, btrfs, ntfs, exfat and similar), skipping system mounts (`/`, `/boot`, `/home`, `/var`, `/proc`, `/sys`, `/run`, tmpfs, overlay, snap/flatpak).
+2. If Plex is configured, read each library's folder locations from `GET /library/sections` and keep only the mounts that contain those folders. This finds the media drives exactly.
+3. Without Plex, keep mounts that contain a folder matching `movie_dirs`/`tv_dirs`, or more than 100 video files in the top 3 levels.
+4. Record each drive's filesystem UUID (from `/dev/disk/by-uuid`), so it is recognized even if its mount point changes after a reboot.
+5. Show the detected drives in Settings for the owner to confirm, rename or remove. The `movie_dirs`/`tv_dirs` folder names are suggested from what Plex or the scan finds.
 
 ### Scanning and watching
 
@@ -153,7 +155,7 @@ CREATE INDEX idx_files_show  ON files(title_key, season, episode);
 - **Live watching** uses `notify` on each drive root. Debounce events for 2 s, then update affected paths. Large libraries may need `fs.inotify.max_user_watches` raised; the installer sets it via `/etc/sysctl.d/`.
 - **Unmounted drive safety:** if a root is missing or empty, mark the drive `mounted = 0`, log an activity entry, and **never** delete its rows.
 - Never follow symlinks out of a root. Unreadable paths are logged and skipped.
-- Performance target: unchanged rescan of 20,000 files under 10 s; live change visible in the app within 5 s.
+- Performance target (about 15,000 files): first full scan under 2 minutes, unchanged rescan under 10 s, live change visible in the app within 5 s.
 
 ### File name parsing
 
@@ -177,22 +179,17 @@ CREATE INDEX idx_files_show  ON files(title_key, season, episode);
 
 ### Plex integration (optional)
 
-All calls send `X-Plex-Token`. Read-only except refresh.
+All calls send `X-Plex-Token`. Strictly read-only.
 
-- `GET /library/sections`: find movie and TV libraries and their folder locations; warn in Settings if they don't match `movie_dirs`/`tv_dirs`.
+- `GET /library/sections`: find movie and TV libraries and their folder locations; used by drive detection and to suggest `movie_dirs`/`tv_dirs`.
 - `GET /library/sections/{id}/all` (and episode listings for shows): fill `plex_items`, including `thumb`, `viewCount`, `lastViewedAt`, and media file paths.
-- `GET /library/sections/{id}/refresh?path=<folder>`: after a move, refresh only the affected folder.
 - Posters: the service fetches `thumb` images once, resizes to 300 px wide, caches in `/var/lib/mediaorg/posters/`, and serves them to the app.
 
-### File moves
+### Reports
 
-- A move is always a **plan first**: list of `(from, to)` pairs, total bytes, free space check. The app shows it; nothing happens until the user clicks Apply.
-- **Same drive:** atomic rename. **Cross drive** (only if `allow_cross_drive_moves`): copy, verify size + blake3 of the full file, then delete the source.
-- Subtitles move with their video. Target names follow Plex layout:
-  `Movies/Title (Year)/Title (Year).ext`, `TV Shows/Show/Season 01/Show - s01e02.ext`.
-- Every applied move writes an undo file (`undo_dir/<move-id>.tsv`). "Undo" replays it in reverse.
-- Duplicate removal moves the chosen copy to a `.mediaorg-trash/` folder on the same drive (emptied after 30 days or manually), never an immediate delete.
-- Moves run in the background; progress is reported through the API.
+- The service keeps the `problems` table current after every scan or live change.
+- `GET /reports/{kind}` returns a report as CSV or a self-contained HTML page: full inventory, duplicates, split shows, missing episodes, naming issues, Plex mismatches, and space by drive.
+- Optional weekly summary written to `/var/lib/mediaorg/reports/` (setting, off by default).
 
 ### HTTP API (JSON, `Authorization: Bearer <token>`)
 
@@ -206,8 +203,8 @@ All calls send `X-Plex-Token`. Read-only except refresh.
 | `GET /problems?kind=` · `POST /problems/{id}/dismiss` | Problems list. |
 | `GET /activity?limit=` | Recent activity. |
 | `POST /scan` | Start a full scan. |
-| `POST /moves/plan` (suggestion id or explicit pairs) · `POST /moves/{id}/apply` · `POST /moves/{id}/undo` · `GET /moves/{id}` | Move workflow. |
-| `GET /suggestions` | Reunite split shows, remove exact duplicates. |
+| `POST /drives/detect` | Re-run drive detection and return candidates. |
+| `GET /reports/{kind}?format=csv\|html` | Download a report. |
 | `GET /settings` · `PUT /settings` · `POST /plex/test` | Settings screen. |
 
 ## 4. Desktop app (`mediaorg`)
@@ -218,12 +215,10 @@ Dark theme by default, one window with a left sidebar. First launch asks for the
 | --- | --- |
 | **Overview** | Search box (jumps to Library results), one card per drive (path, used/total bar, movie and show counts), quick results, problem counts by kind, last scan time. |
 | **Library** | Filters: All, Movies, TV, each drive, Has problems. Poster grid (Plex posters, or a coloured tile with initials if Plex is off). Title, year or season count, drive badge (drive1, drive2, both, split). Clicking a title opens a side panel: size, every folder it lives in, season completeness, problems, **Copy path** and **Show all files**. |
-| **Drives** | Per drive: used/total and a block map of space by Movies, each large show, other TV and free. Suggestions panel (reunite split show, remove exact duplicate) with **Preview move** opening the move plan dialog. Recent activity list. |
-| **Problems** | Table of all problems with kind filter, title, detail, Dismiss, and a link to the title. |
-| **Activity** | Chronological log: files added/removed, scans, moves, errors. |
-| **Settings** | Drives (list, mounted status, add/remove, "may be unplugged"), Background service (status, live watching, full scan schedule, last scan, Rescan now), Library rules, Plex (address, token, refresh after moves, Test connection), Safety (preview before moves, cross-drive moves, undo log), Appearance and about (theme, start in tray, version, catalog size, back up catalog). |
-
-Move plan dialog: list of from → to paths, total size, free space after, Apply and Cancel; while running, a progress bar; afterwards an Undo button.
+| **Drives** | Per drive: used/total and a block map of space by Movies, each large show, other TV and free. A "Needs attention" panel (split shows, exact duplicates with the space they use) with **Show files** linking to the title. Recent activity list. |
+| **Problems** | Table of all problems with kind filter, title, detail, Dismiss, a link to the title, and **Export** (CSV or HTML). |
+| **Activity** | Chronological log: files added/removed, drives mounted/unmounted, scans, errors. |
+| **Settings** | Drives (detected list, mounted status, Detect drives, rename/remove, "may be unplugged"), Background service (status, live watching, full scan schedule, last scan, Rescan now), Library rules, Plex (address, token, Test connection), Reports (export inventory and problem reports, optional weekly summary), Appearance and about (theme, start in tray, version, catalog size, back up catalog). |
 
 The app must stay responsive: all API calls are async, the grid loads in pages, posters load lazily.
 
@@ -232,18 +227,18 @@ The app must stay responsive: all API calls are async, the grid loads in pages, 
 Each phase ends merged to `main` with CI green (`cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`).
 
 1. **Foundation.** Workspace, `core` parser and catalog with migrations, parser test table of 40+ real-world names, CI. *Done when:* `cargo test` passes on the parser and catalog.
-2. **Service: scan, watch, API.** Full scan, live watching, unmounted-drive safety, checks, read-only API endpoints, systemd unit. *Done when:* the service runs on the server, catalogs both drives, and `curl /titles?q=alien` returns the right drive and path.
+2. **Service: detect, scan, watch, API.** Drive detection, full scan, live watching, unmounted-drive safety, checks, API endpoints, systemd unit. *Done when:* the service runs on the server, catalogs both drives, and `curl /titles?q=alien` returns the right drive and path.
 3. **Desktop app: read-only screens.** Overview, Library, Drives (map only), Problems, Activity, Settings (view and save). *Done when:* the owner finds any title and its folder from the app, on the server and from another PC.
 4. **Plex.** Section discovery, item sync, posters, `plex_unmatched`/`plex_missing` checks, Test connection. *Done when:* Library shows Plex posters and Problems lists items Plex didn't match.
-5. **Safe moves.** Suggestions, move plans, apply, undo, trash folder, Plex folder refresh. *Done when:* a split show is reunited from the Drives screen with a preview, Plex shows it correctly afterwards, and Undo restores the original layout.
+5. **Reports and polish.** CSV and HTML reports, Export buttons, optional weekly summary, packaging (`.desktop` file, systemd unit, install script). *Done when:* the owner exports a duplicates report and a full inventory, and a fresh install on the server works by following section 7.
 
 ## 6. Testing
 
-- Unit: parser (table-driven), title normalization, each check rule, move planner (target paths, subtitle pairing, free space).
-- Integration: build a fake two-drive library in a temp dir with `tempfile`, run the service in-process, assert API responses; remove one fake drive between scans and confirm rows remain.
+- Unit: parser (table-driven), title normalization, each check rule, drive detection against sample `mountinfo` files.
+- Integration: build a fake two-drive library in a temp dir with `tempfile`, run the service in-process, assert API responses; unmount one fake drive between scans and confirm rows remain.
 - Plex: mock its responses with recorded JSON fixtures (`wiremock`).
-- Moves: copy-verify-delete and undo on temp dirs, including a simulated failure halfway that leaves the source intact.
-- Manual: run on the real server in read-only mode (moves disabled) for a few days before enabling moves.
+- Read-only guarantee: a test runs a full scan and checks over a fake library and asserts no file's content, name or mtime changed.
+- Manual: run on the real server for a few days and compare counts with Plex.
 
 ## 7. Install
 
@@ -259,9 +254,9 @@ install -m755 target/release/mediaorg ~/.local/bin/
 Open port 8740 to the local subnet only if the app will run on another PC:
 `sudo firewall-cmd --permanent --add-rich-rule='rule family=ipv4 source address=192.168.1.0/24 port port=8740 protocol=tcp accept'` (adjust the subnet), then `sudo firewall-cmd --reload`.
 
-## 8. Open questions
+## 8. Decisions
 
-- Mount points and current top-level folder names on each drive.
-- Rough file count, to confirm performance targets.
-- GUI toolkit: `iced` (pure Rust, recommended) vs `slint` (designer-friendly markup) vs Tauri (HTML/CSS front end matching the mockups exactly, but the UI is not Rust).
-- Should cross-drive moves be allowed in v1, or only same-drive renames and duplicate removal?
+- **Scope:** view and report only. No moving, renaming or deleting files in v1.
+- **GUI toolkit:** `iced`.
+- **Drives:** detected automatically (mounts + Plex library folders + filesystem UUID), confirmed in Settings.
+- **Size:** about 1,937 movies and 136 TV series, estimated 10,000 to 15,000 files.
