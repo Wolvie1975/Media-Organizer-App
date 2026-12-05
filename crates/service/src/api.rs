@@ -1,0 +1,520 @@
+//! HTTP JSON API (docs/BUILD_SPEC.md, "HTTP API"). Every route needs
+//! `Authorization: Bearer <token>`.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use mediaorg_api::{
+    ActivityEntry, ActivityQuery, ApiError, DriveCandidate, DriveInfo, FileInfo, ProblemCount,
+    ProblemInfo, ProblemList, ProblemQuery, ScanStarted, SeasonInfo, Settings, SpaceBlock, Status,
+    TitleDetail, TitleKind, TitlePage, TitleQuery, TitleRow, TitleSummary,
+};
+use mediaorg_core::catalog::{Problem, TitleFilter};
+use mediaorg_core::parser::{self, ParseRules, SUBTITLE_EXTS, parse_path};
+use mediaorg_core::{Drive, FileKind, FileRecord, normalize};
+
+use crate::state::{Shared, blocking};
+use crate::{config, detect, platform, scan, schedule};
+
+/// Shows using at least this share of a drive get their own block in the map.
+const LARGE_SHOW_PERCENT: i64 = 1;
+const DEFAULT_PER_PAGE: u32 = 100;
+const MAX_PER_PAGE: u32 = 500;
+
+pub fn router(state: Shared) -> Router {
+    Router::new()
+        .route("/status", get(status))
+        .route("/drives", get(drives))
+        .route("/drives/detect", post(detect_drives))
+        .route("/titles", get(titles))
+        .route("/titles/{title_id}", get(title_detail))
+        .route("/posters/{title_id}", get(not_yet))
+        .route("/problems", get(problems))
+        .route("/problems/{id}/dismiss", post(dismiss))
+        .route("/activity", get(activity))
+        .route("/scan", post(start_scan))
+        .route("/reports/{kind}", get(not_yet))
+        .route("/settings", get(get_settings).put(put_settings))
+        .route("/plex/test", post(not_yet))
+        .route("/plex/path-map/suggest", get(not_yet))
+        .layer(middleware::from_fn_with_state(state.clone(), auth))
+        .with_state(state)
+}
+
+// ----- errors and auth -----
+
+pub struct Error(StatusCode, String);
+
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        (self.0, Json(ApiError { error: self.1 })).into_response()
+    }
+}
+
+impl From<anyhow::Error> for Error {
+    fn from(e: anyhow::Error) -> Self {
+        tracing::error!("request failed: {e:#}");
+        Error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"))
+    }
+}
+
+type ApiResult<T> = Result<Json<T>, Error>;
+
+fn not_found(what: &str) -> Error {
+    Error(StatusCode::NOT_FOUND, format!("{what} not found"))
+}
+
+/// Constant-time comparison, so the token can't be guessed byte by byte.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+async fn auth(State(state): State<Shared>, req: Request, next: Next) -> Response {
+    let given = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or("");
+    if same(given.as_bytes(), state.token.as_bytes()) {
+        next.run(req).await
+    } else {
+        Error(StatusCode::UNAUTHORIZED, "missing or wrong token".into()).into_response()
+    }
+}
+
+async fn not_yet() -> Error {
+    Error(
+        StatusCode::NOT_IMPLEMENTED,
+        "not available yet (Plex arrives in phase 4, reports in phase 5)".into(),
+    )
+}
+
+// ----- status and drives -----
+
+async fn status(State(state): State<Shared>) -> ApiResult<Status> {
+    let st = state.clone();
+    let (files, (movies, shows), problems, drives) = blocking(move || {
+        st.db(|c| {
+            Ok((
+                c.file_count(None)?,
+                c.title_counts()?,
+                c.problem_counts()?,
+                c.drives()?,
+            ))
+        })
+    })
+    .await?;
+    Ok(Json(Status {
+        version: env!("CARGO_PKG_VERSION").into(),
+        uptime_secs: state.started.elapsed().as_secs(),
+        watching: state.is_watching(),
+        scanning: state.is_scanning(),
+        last_scan: drives.iter().filter_map(|d| d.last_scan.clone()).max(),
+        file_count: files,
+        movie_count: movies,
+        show_count: shows,
+        problem_count: problems.iter().map(|(_, n)| n).sum(),
+    }))
+}
+
+async fn drives(State(state): State<Shared>) -> ApiResult<Vec<DriveInfo>> {
+    let settings = state.settings();
+    let st = state.clone();
+    let rows = blocking(move || {
+        st.db(|c| {
+            let mut out = Vec::new();
+            for d in c.drives()? {
+                let usage = c.drive_usage(d.id)?;
+                out.push((d, usage));
+            }
+            Ok(out)
+        })
+    })
+    .await?;
+    let infos = rows
+        .into_iter()
+        .map(|(d, u)| {
+            let used = u.movie_bytes + u.tv_bytes + u.other_bytes;
+            let scale = d.total_bytes.unwrap_or(used).max(1);
+            let mut space = Vec::new();
+            if u.movie_bytes > 0 {
+                space.push(SpaceBlock {
+                    label: "Movies".into(),
+                    bytes: u.movie_bytes,
+                    title_id: None,
+                });
+            }
+            let mut other_tv = 0;
+            for s in &u.shows {
+                if s.bytes * 100 >= scale * LARGE_SHOW_PERCENT {
+                    space.push(SpaceBlock {
+                        label: s.title.clone(),
+                        bytes: s.bytes,
+                        title_id: Some(s.title_id.clone()),
+                    });
+                } else {
+                    other_tv += s.bytes;
+                }
+            }
+            if other_tv > 0 {
+                space.push(SpaceBlock {
+                    label: "Other TV".into(),
+                    bytes: other_tv,
+                    title_id: None,
+                });
+            }
+            if u.other_bytes > 0 {
+                space.push(SpaceBlock {
+                    label: "Other files".into(),
+                    bytes: u.other_bytes,
+                    title_id: None,
+                });
+            }
+            if let Some(free) = d.free_bytes {
+                space.push(SpaceBlock {
+                    label: "Free".into(),
+                    bytes: free,
+                    title_id: None,
+                });
+            }
+            DriveInfo {
+                removable: settings
+                    .drives
+                    .iter()
+                    .any(|s| s.label == d.label && s.removable),
+                id: d.id,
+                label: d.label,
+                root: d.root,
+                uuid: d.uuid,
+                role: d.role,
+                mounted: d.mounted,
+                total_bytes: d.total_bytes,
+                free_bytes: d.free_bytes,
+                last_scan: d.last_scan,
+                file_count: u.file_count,
+                movie_count: u.movie_count,
+                show_count: u.show_count,
+                space,
+            }
+        })
+        .collect();
+    Ok(Json(infos))
+}
+
+async fn detect_drives(State(state): State<Shared>) -> ApiResult<Vec<DriveCandidate>> {
+    let settings = state.settings();
+    let found = blocking(move || {
+        Ok(detect::detect(
+            &platform::read_mounts(),
+            &settings,
+            platform::uuid_of_device,
+        ))
+    })
+    .await?;
+    Ok(Json(found))
+}
+
+// ----- titles -----
+
+fn badge(kind: TitleKind, drives: &[String]) -> String {
+    match (drives.len(), kind) {
+        (0, _) => "none".into(),
+        (1, _) => drives[0].clone(),
+        (_, TitleKind::Movie) => "both".into(),
+        (_, TitleKind::Show) => "split".into(),
+    }
+}
+
+fn summary(row: TitleRow, labels: &HashMap<i64, String>) -> TitleSummary {
+    let mut drives: Vec<String> = row
+        .drive_ids
+        .iter()
+        .filter_map(|id| labels.get(id).cloned())
+        .collect();
+    drives.sort();
+    TitleSummary {
+        drive_badge: badge(row.kind, &drives),
+        drives,
+        title_id: row.title_id,
+        kind: row.kind,
+        title: row.title,
+        year: row.year,
+        season_count: row.season_count,
+        video_count: row.video_count,
+        size_bytes: row.size_bytes,
+        problem_count: row.problem_count,
+    }
+}
+
+async fn titles(State(state): State<Shared>, Query(q): Query<TitleQuery>) -> ApiResult<TitlePage> {
+    let per_page = q
+        .per_page
+        .unwrap_or(DEFAULT_PER_PAGE)
+        .clamp(1, MAX_PER_PAGE);
+    let page = q.page.unwrap_or(1).max(1);
+    let st = state.clone();
+    let (rows, total, labels) = blocking(move || {
+        st.db(|c| {
+            let drives = c.drives()?;
+            let drive_id = match &q.drive {
+                Some(label) => match drives.iter().find(|d| &d.label == label) {
+                    Some(d) => Some(d.id),
+                    None => return Ok((Vec::new(), 0, HashMap::new())),
+                },
+                None => None,
+            };
+            let filter = TitleFilter {
+                q: q.q.as_deref().map(normalize::title_key),
+                kind: q.kind,
+                drive_id,
+                problems_only: q.problems.unwrap_or(false),
+                limit: per_page,
+                offset: (page - 1) * per_page,
+            };
+            let (rows, total) = c.titles(&filter)?;
+            let labels = drives.into_iter().map(|d| (d.id, d.label)).collect();
+            Ok((rows, total, labels))
+        })
+    })
+    .await?;
+    let items = rows.into_iter().map(|r| summary(r, &labels)).collect();
+    Ok(Json(TitlePage {
+        total,
+        page,
+        per_page,
+        items,
+    }))
+}
+
+fn split_dir(rel: &str) -> (&str, &str) {
+    rel.rsplit_once('/').unwrap_or(("", rel))
+}
+
+fn stem(name: &str) -> &str {
+    name.rsplit_once('.').map_or(name, |(s, _)| s)
+}
+
+fn file_info(f: &FileRecord, drive: Option<&Drive>, rules: &ParseRules) -> FileInfo {
+    FileInfo {
+        id: f.id,
+        kind: f.kind,
+        drive: drive.map(|d| d.label.clone()).unwrap_or_default(),
+        drive_mounted: drive.is_some_and(|d| d.mounted),
+        rel_path: f.rel_path.clone(),
+        abs_path: drive
+            .map(|d| d.abs_path(&f.rel_path))
+            .unwrap_or_else(|| f.rel_path.clone()),
+        size_bytes: f.size_bytes,
+        mtime: f.mtime,
+        quality: parse_path(&f.rel_path, rules).quality,
+        season: f.season,
+        episode: f.episode,
+        episode_end: f.episode_end,
+        subtitles: Vec::new(),
+    }
+}
+
+fn problem_info(p: Problem, names: &HashMap<String, String>) -> ProblemInfo {
+    ProblemInfo {
+        title: p.title_id.as_ref().and_then(|id| names.get(id).cloned()),
+        id: p.id,
+        kind: p.kind,
+        title_id: p.title_id,
+        detail: p.detail,
+        file_ids: p.file_ids,
+        created: p.created,
+        dismissed: p.dismissed,
+    }
+}
+
+async fn title_detail(
+    State(state): State<Shared>,
+    Path(title_id): Path<String>,
+) -> ApiResult<TitleDetail> {
+    let rules = state.rules();
+    let st = state.clone();
+    let id = title_id.clone();
+    let (files, drives, problems) = blocking(move || {
+        st.db(|c| {
+            Ok((
+                c.files_for_title(&id)?,
+                c.drives()?,
+                c.problems_for_title(&id)?,
+            ))
+        })
+    })
+    .await?;
+    if files.is_empty() {
+        return Err(not_found("title"));
+    }
+    let by_id: HashMap<i64, &Drive> = drives.iter().map(|d| (d.id, d)).collect();
+    let is_sub =
+        |f: &FileRecord| f.kind == FileKind::Subtitle || SUBTITLE_EXTS.contains(&f.ext.as_str());
+
+    let mut videos: Vec<FileInfo> = Vec::new();
+    for f in files.iter().filter(|f| !is_sub(f)) {
+        videos.push(file_info(f, by_id.get(&f.drive_id).copied(), &rules));
+    }
+    let mut orphans = Vec::new();
+    for f in files.iter().filter(|f| is_sub(f)) {
+        let (dir, name) = split_dir(&f.rel_path);
+        let base = parser::strip_subtitle_flags(stem(name)).to_lowercase();
+        let drive = by_id.get(&f.drive_id).copied();
+        let owner = videos.iter_mut().find(|v| {
+            let (vdir, vname) = split_dir(&v.rel_path);
+            v.drive == drive.map(|d| d.label.as_str()).unwrap_or_default()
+                && vdir == dir
+                && stem(vname).to_lowercase() == base
+        });
+        match owner {
+            Some(v) => v.subtitles.push(
+                drive
+                    .map(|d| d.abs_path(&f.rel_path))
+                    .unwrap_or_else(|| f.rel_path.clone()),
+            ),
+            None => orphans.push(file_info(f, drive, &rules)),
+        }
+    }
+
+    let kind = TitleKind::of_id(&title_id);
+    let first = files.iter().find(|f| !is_sub(f)).unwrap_or(&files[0]);
+    let mut drive_labels: BTreeSet<String> = BTreeSet::new();
+    let mut seasons: BTreeMap<i32, (i64, BTreeSet<String>)> = BTreeMap::new();
+    for v in &videos {
+        drive_labels.insert(v.drive.clone());
+        if let Some(s) = v.season {
+            let e = seasons.entry(s).or_default();
+            e.0 += 1;
+            e.1.insert(v.drive.clone());
+        }
+    }
+    let drive_list: Vec<String> = drive_labels.into_iter().collect();
+    let names = HashMap::from([(title_id.clone(), first.title.clone().unwrap_or_default())]);
+    let summary = TitleSummary {
+        title_id: title_id.clone(),
+        kind,
+        title: first.title.clone().unwrap_or_default(),
+        year: first.year,
+        season_count: seasons.len() as i64,
+        video_count: videos.len() as i64,
+        size_bytes: files.iter().map(|f| f.size_bytes).sum(),
+        drive_badge: badge(kind, &drive_list),
+        drives: drive_list,
+        problem_count: problems.len() as i64,
+    };
+    Ok(Json(TitleDetail {
+        summary,
+        files: videos,
+        orphan_subtitles: orphans,
+        seasons: seasons
+            .into_iter()
+            .map(|(season, (n, d))| SeasonInfo {
+                season,
+                episode_count: n,
+                drives: d.into_iter().collect(),
+            })
+            .collect(),
+        problems: problems
+            .into_iter()
+            .map(|p| problem_info(p, &names))
+            .collect(),
+    }))
+}
+
+// ----- problems and activity -----
+
+async fn problems(
+    State(state): State<Shared>,
+    Query(q): Query<ProblemQuery>,
+) -> ApiResult<ProblemList> {
+    let st = state.clone();
+    let (items, counts, names) = blocking(move || {
+        st.db(|c| {
+            Ok((
+                c.problems(q.kind, q.include_dismissed.unwrap_or(false))?,
+                c.problem_counts()?,
+                c.title_names()?,
+            ))
+        })
+    })
+    .await?;
+    Ok(Json(ProblemList {
+        counts: counts
+            .into_iter()
+            .map(|(kind, count)| ProblemCount { kind, count })
+            .collect(),
+        items: items.into_iter().map(|p| problem_info(p, &names)).collect(),
+    }))
+}
+
+async fn dismiss(State(state): State<Shared>, Path(id): Path<i64>) -> Result<StatusCode, Error> {
+    let st = state.clone();
+    if blocking(move || st.db(|c| c.dismiss_problem(id))).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(not_found("problem"))
+    }
+}
+
+async fn activity(
+    State(state): State<Shared>,
+    Query(q): Query<ActivityQuery>,
+) -> ApiResult<Vec<ActivityEntry>> {
+    let limit = q.limit.unwrap_or(100).clamp(1, 1000);
+    let st = state.clone();
+    let rows = blocking(move || st.db(|c| c.recent_activity(limit))).await?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|a| ActivityEntry {
+                id: a.id,
+                at: a.at,
+                kind: a.kind,
+                message: a.message,
+            })
+            .collect(),
+    ))
+}
+
+// ----- scan and settings -----
+
+async fn start_scan(State(state): State<Shared>) -> ApiResult<ScanStarted> {
+    let started = !state.is_scanning() && state.scan_lock.try_lock().is_ok();
+    if started {
+        state.log("scan", "full scan requested");
+        schedule::spawn_scan(&state);
+    }
+    Ok(Json(ScanStarted { started }))
+}
+
+async fn get_settings(State(state): State<Shared>) -> ApiResult<Settings> {
+    Ok(Json(state.settings()))
+}
+
+async fn put_settings(
+    State(state): State<Shared>,
+    Json(new): Json<Settings>,
+) -> ApiResult<Settings> {
+    new.validate()
+        .map_err(|e| Error(StatusCode::BAD_REQUEST, e))?;
+    scan::Filter::new(&new.library)
+        .map_err(|e| Error(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    let st = state.clone();
+    let saved = new.clone();
+    blocking(move || {
+        config::save_settings(&st.settings_path, &saved)?;
+        st.set_settings(saved);
+        scan::sync_drives(&st)?;
+        Ok(())
+    })
+    .await?;
+    state.log("settings", "settings saved");
+    state.watch_restart.notify_one();
+    schedule::spawn_scan(&state);
+    Ok(Json(new))
+}

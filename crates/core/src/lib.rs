@@ -3,6 +3,7 @@
 //! and Linux alike.
 
 pub mod catalog;
+pub mod checks;
 pub mod error;
 pub mod model;
 pub mod normalize;

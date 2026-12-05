@@ -1,0 +1,32 @@
+[Unit]
+Description=Media Organizer service (catalogs the media drives, read-only)
+Documentation=https://github.com/Wolvie1975/Media-Organizer-App
+After=local-fs.target network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mediaorg
+Group=mediaorg
+ExecStart=/usr/local/bin/mediaorgd --config /etc/mediaorg/config.toml
+Restart=on-failure
+RestartSec=5
+
+# Catalog, settings, posters and reports live in /var/lib/mediaorg.
+StateDirectory=mediaorg
+StateDirectoryMode=0750
+
+# Read-only everywhere else, which also enforces "never writes to the media drives".
+ProtectSystem=strict
+ReadWritePaths=/var/lib/mediaorg
+ProtectHome=read-only
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

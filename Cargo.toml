@@ -16,6 +16,22 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 thiserror = "2.0"
 tempfile = "3.27"
+anyhow = "1.0"
+axum = "0.8"
+blake3 = "1.8"
+chrono = "0.4"
+fs4 = "1.1"
+globset = "0.4"
+http-body-util = "0.1"
+notify = "9.0"
+notify-debouncer-full = "0.8"
+serde_json = "1.0"
+tokio = { version = "1.54", features = ["full"] }
+toml = "1.2"
+tower = { version = "0.5", features = ["util"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+walkdir = "2.5"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

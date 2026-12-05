@@ -1,15 +1,204 @@
-//! Shared request and response types for the `mediaorgd` HTTP API.
-//!
-//! Filled in during phase 2, when the service endpoints are built.
+//! Shared request and response types for the `mediaorgd` HTTP API, and the
+//! service settings (`settings.toml`), which the Settings screen edits.
 
 use serde::{Deserialize, Serialize};
 
-/// Response body of `GET /status`.
+pub use mediaorg_core::catalog::{TitleKind, TitleRow};
+pub use mediaorg_core::checks::ProblemKind;
+pub use mediaorg_core::model::{DriveRole, FileKind};
+
+pub mod settings;
+pub use settings::Settings;
+
+/// `GET /status`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
     pub version: String,
     pub uptime_secs: u64,
     pub watching: bool,
+    pub scanning: bool,
     pub last_scan: Option<String>,
-    pub file_count: u64,
+    pub file_count: i64,
+    pub movie_count: i64,
+    pub show_count: i64,
+    pub problem_count: i64,
+}
+
+/// One block of the drive space map.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceBlock {
+    /// "Movies", a show name, "Other TV", "Other files" or "Free".
+    pub label: String,
+    pub bytes: i64,
+    /// Set for a show block, to link to the title.
+    pub title_id: Option<String>,
+}
+
+/// `GET /drives`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DriveInfo {
+    pub id: i64,
+    pub label: String,
+    pub root: String,
+    pub uuid: Option<String>,
+    pub role: DriveRole,
+    pub removable: bool,
+    pub mounted: bool,
+    pub total_bytes: Option<i64>,
+    pub free_bytes: Option<i64>,
+    pub last_scan: Option<String>,
+    pub file_count: i64,
+    pub movie_count: i64,
+    pub show_count: i64,
+    pub space: Vec<SpaceBlock>,
+}
+
+/// Where a title's files are, as shown on its card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TitleSummary {
+    pub title_id: String,
+    pub kind: TitleKind,
+    pub title: String,
+    pub year: Option<i32>,
+    pub season_count: i64,
+    pub video_count: i64,
+    pub size_bytes: i64,
+    pub drives: Vec<String>,
+    /// A drive label, `both` (a movie on 2+ drives) or `split` (a show on 2+ drives).
+    pub drive_badge: String,
+    pub problem_count: i64,
+}
+
+/// `GET /titles`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TitlePage {
+    pub total: i64,
+    pub page: u32,
+    pub per_page: u32,
+    pub items: Vec<TitleSummary>,
+}
+
+/// Query string of `GET /titles`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TitleQuery {
+    pub q: Option<String>,
+    pub kind: Option<TitleKind>,
+    /// Drive label.
+    pub drive: Option<String>,
+    pub problems: Option<bool>,
+    /// 1-based.
+    pub page: Option<u32>,
+    pub per_page: Option<u32>,
+}
+
+/// One file of a title, with its exact location.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileInfo {
+    pub id: i64,
+    pub kind: FileKind,
+    pub drive: String,
+    pub drive_mounted: bool,
+    pub rel_path: String,
+    pub abs_path: String,
+    pub size_bytes: i64,
+    /// Seconds since the Unix epoch.
+    pub mtime: i64,
+    pub quality: Option<String>,
+    pub season: Option<i32>,
+    pub episode: Option<i32>,
+    pub episode_end: Option<i32>,
+    /// Subtitle files paired with this video (same folder and base name).
+    pub subtitles: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeasonInfo {
+    pub season: i32,
+    pub episode_count: i64,
+    pub drives: Vec<String>,
+}
+
+/// `GET /titles/{title_id}`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TitleDetail {
+    pub summary: TitleSummary,
+    /// Video files, sorted by season, episode and path.
+    pub files: Vec<FileInfo>,
+    /// Subtitles that match no video (also listed as problems).
+    pub orphan_subtitles: Vec<FileInfo>,
+    pub seasons: Vec<SeasonInfo>,
+    pub problems: Vec<ProblemInfo>,
+}
+
+/// `GET /problems`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProblemInfo {
+    pub id: i64,
+    pub kind: ProblemKind,
+    pub title_id: Option<String>,
+    pub title: Option<String>,
+    pub detail: String,
+    pub file_ids: Vec<i64>,
+    pub created: String,
+    pub dismissed: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProblemQuery {
+    pub kind: Option<ProblemKind>,
+    pub include_dismissed: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProblemCount {
+    pub kind: ProblemKind,
+    pub count: i64,
+}
+
+/// `GET /problems` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProblemList {
+    pub counts: Vec<ProblemCount>,
+    pub items: Vec<ProblemInfo>,
+}
+
+/// `GET /activity`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivityEntry {
+    pub id: i64,
+    pub at: String,
+    pub kind: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivityQuery {
+    pub limit: Option<u32>,
+}
+
+/// `POST /scan`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScanStarted {
+    /// False if a scan was already running (the request joins it).
+    pub started: bool,
+}
+
+/// `POST /drives/detect`: a mount that looks like a media drive.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DriveCandidate {
+    pub root: String,
+    pub uuid: Option<String>,
+    pub fstype: String,
+    pub suggested_role: DriveRole,
+    pub movie_dirs: Vec<String>,
+    pub tv_dirs: Vec<String>,
+    pub video_files_sampled: u32,
+    /// Already in settings (matched by UUID or root).
+    pub known_label: Option<String>,
+}
+
+/// Error body for every non-2xx response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApiError {
+    pub error: String,
 }

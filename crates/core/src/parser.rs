@@ -107,6 +107,14 @@ const TAGS: &[&str] = &[
 /// Subtitle name suffixes that are not part of the title (`Movie.en.forced.srt`).
 const SUBTITLE_FLAGS: &[&str] = &["forced", "sdh", "cc", "hi", "default", "english", "full"];
 
+/// Which library folder a path is under.
+pub fn area_of(rel_path: &str, rules: &ParseRules) -> Area {
+    let normalized = rel_path.replace('\\', "/");
+    let parts: Vec<&str> = normalized.split('/').filter(|p| !p.is_empty()).collect();
+    let dirs = parts.split_last().map_or(&[][..], |(_, d)| d);
+    find_area(dirs, rules).0
+}
+
 /// Parse a path relative to a drive root. Accepts `/` or `\` separators.
 pub fn parse_path(rel_path: &str, rules: &ParseRules) -> Parsed {
     let normalized = rel_path.replace('\\', "/");
@@ -271,7 +279,9 @@ fn clean(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn strip_subtitle_flags(mut stem: &str) -> &str {
+/// Remove language and flag suffixes from a subtitle stem
+/// (`Alien (1979).en.forced` becomes `Alien (1979)`).
+pub fn strip_subtitle_flags(mut stem: &str) -> &str {
     while let Some((head, last)) = stem.rsplit_once('.') {
         let lower = last.to_ascii_lowercase();
         let is_lang =

@@ -10,6 +10,9 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use crate::model::{Drive, DriveRole, FileKind, FileRecord, NewFile};
 use crate::{Error, Result};
 
+mod library;
+pub use library::{DriveUsage, Problem, ShowUsage, TitleFilter, TitleKind, TitleRow};
+
 const MIGRATIONS: &[&str] = &[
     // 1: initial schema
     r#"
