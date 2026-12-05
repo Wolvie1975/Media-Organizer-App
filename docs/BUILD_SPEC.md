@@ -222,10 +222,11 @@ The owner should not have to type mount points.
 
 ### File name parsing
 
-- **Episode:** `S01E02`, `s1e2`, `1x02`, multi-episode `S01E01-E02` / `S01E01E02`. Show from text before the code, else the show folder.
-- **Movie:** title then year as `(1999)`, `[1999]` or `.1999.` (1900 to next year).
-- **Cleanup:** `.`/`_` to spaces; strip tags after the year/code (`1080p`, `2160p`, `x264`, `x265`, `HEVC`, `BluRay`, `WEB-DL`, `HDR`, bracketed groups).
-- **title_key:** lowercase, no punctuation, no leading "the", single spaces.
+- **Episode:** `S01E02`, `s1e2`, `1x02`, multi-episode `S01E01-E02` / `S01E01E02` / `S01E01-02`. Show name from the show folder when under a `tv_dirs` folder (as Plex does), else from text before the code, else from the nearest non-season folder. A video under a TV folder with no code is an episode with no number (`naming` problem); its season comes from a `Season N` / `Specials` folder.
+- **Movie:** title then year as `(1999)`, `[1999]` or `.1999.` (1900 to next year). A bracketed year wins over a bare one ("Wonder Woman 1984 (2020)" is 2020), and a year with no title before it belongs to the title ("1917 (2019)"). A file with no year takes title and year from its folder if the folder has one.
+- **Cleanup:** names with no spaces (scene style) have `.` turned into spaces; `_` always is. Everything after the year or code is dropped. With no year, the title ends at the first release tag (`1080p`, `2160p`, `x264`, `x265`, `HEVC`, `BluRay`, `WEB-DL`, `HDR`, bracketed groups).
+- **Subtitles:** language and flag suffixes (`.en`, `.eng`, `.forced`, `.sdh`) are removed before parsing, so a subtitle gets the same `title_id` as its video.
+- **title_key:** lowercase, no punctuation (apostrophes dropped without a gap), `&` as "and", no leading "the", single spaces. For shows, a trailing year is removed first, so `Doctor Who (2005)` and `Doctor Who` match (shows that differ only by year would merge; accepted).
 - Folder hints from `movie_dirs` / `tv_dirs`. Anything unparsed is `unknown`.
 
 ### Checks (fill the `problems` table after each scan)

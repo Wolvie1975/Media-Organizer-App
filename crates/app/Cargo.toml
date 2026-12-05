@@ -1,0 +1,14 @@
+[package]
+name = "mediaorg-app"
+description = "mediaorg: the Media Organizer desktop app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "mediaorg"
+path = "src/main.rs"
+
+[lints]
+workspace = true
