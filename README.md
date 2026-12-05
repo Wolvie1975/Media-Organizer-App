@@ -17,6 +17,9 @@ The full design is in [docs/BUILD_SPEC.md](docs/BUILD_SPEC.md).
 
 ## Install on the server (Fedora)
 
+For a step-by-step walkthrough with checks and troubleshooting, see
+[docs/FEDORA_SETUP.md](docs/FEDORA_SETUP.md).
+
 From a clone of this repository, as your normal user:
 
 ```bash
