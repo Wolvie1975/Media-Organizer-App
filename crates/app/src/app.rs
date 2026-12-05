@@ -1,0 +1,1012 @@
+//! Application state, messages and update logic. Views live in `ui/`.
+
+use std::time::Duration;
+
+use iced::{Subscription, Task, Theme};
+use mediaorg_api::settings::{DriveSetting, FolderMap};
+use mediaorg_api::{
+    ActivityEntry, DriveCandidate, DriveInfo, DriveRole, ProblemKind, ProblemList, Settings,
+    Status, TitleDetail, TitleKind, TitlePage,
+};
+
+use crate::client::{Client, Res, TitlesQuery};
+use crate::config::{self, AppConfig, ThemeChoice};
+use crate::{style, ui};
+
+pub const PER_PAGE: u32 = 60;
+const REFRESH: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Overview,
+    Library,
+    Drives,
+    Problems,
+    Activity,
+    Settings,
+}
+
+impl Screen {
+    pub const ALL: [Screen; 6] = [
+        Screen::Overview,
+        Screen::Library,
+        Screen::Drives,
+        Screen::Problems,
+        Screen::Activity,
+        Screen::Settings,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Screen::Overview => "Overview",
+            Screen::Library => "Library",
+            Screen::Drives => "Drives",
+            Screen::Problems => "Problems",
+            Screen::Activity => "Activity",
+            Screen::Settings => "Settings",
+        }
+    }
+}
+
+/// Library filter chips.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LibFilter {
+    All,
+    Movies,
+    Tv,
+    Drive(String),
+    Problems,
+}
+
+#[derive(Debug, Default)]
+pub struct Library {
+    pub search: String,
+    pub filter: Option<LibFilter>,
+    pub page: u32,
+    pub result: Option<TitlePage>,
+    pub loading: bool,
+    seq: u64,
+    pub detail: Option<TitleDetail>,
+    pub detail_loading: Option<String>,
+    pub season: Option<i32>,
+    pub selected_file: Option<i64>,
+}
+
+#[derive(Debug, Default)]
+pub struct Overview {
+    pub search: String,
+    pub quick: Option<TitlePage>,
+    seq: u64,
+}
+
+#[derive(Debug, Default)]
+pub struct Problems {
+    pub kind: Option<ProblemKind>,
+    pub show_dismissed: bool,
+}
+
+/// Text fields of the Settings form that are edited as free text.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SettingsForm {
+    pub movie_dirs: String,
+    pub tv_dirs: String,
+    pub extensions: String,
+    pub ignore: String,
+    pub full_scan: String,
+    pub keep_days: String,
+}
+
+impl SettingsForm {
+    fn from(s: &Settings) -> Self {
+        Self {
+            movie_dirs: s.library.movie_dirs.join(", "),
+            tv_dirs: s.library.tv_dirs.join(", "),
+            extensions: s.library.extensions.join(", "),
+            ignore: s.library.ignore.join(", "),
+            full_scan: s.scan.full_scan.clone(),
+            keep_days: s.activity.keep_days.to_string(),
+        }
+    }
+}
+
+fn list(s: &str) -> Vec<String> {
+    s.split(',')
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+#[derive(Debug, Default)]
+pub struct SettingsScreen {
+    /// As last loaded from or saved to the service.
+    pub loaded: Option<Settings>,
+    pub draft: Option<Settings>,
+    pub form: SettingsForm,
+    pub candidates: Option<Vec<DriveCandidate>>,
+    pub saving: bool,
+    pub note: Option<String>,
+    /// Connection fields (app side).
+    pub server: String,
+    pub token: String,
+}
+
+impl SettingsScreen {
+    /// The draft with the free-text fields applied.
+    pub fn merged(&self) -> Option<Settings> {
+        let mut s = self.draft.clone()?;
+        s.library.movie_dirs = list(&self.form.movie_dirs);
+        s.library.tv_dirs = list(&self.form.tv_dirs);
+        s.library.extensions = list(&self.form.extensions);
+        s.library.ignore = list(&self.form.ignore);
+        s.scan.full_scan = self.form.full_scan.trim().to_string();
+        s.activity.keep_days = self
+            .form
+            .keep_days
+            .trim()
+            .parse()
+            .unwrap_or(s.activity.keep_days);
+        Some(s)
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.merged() != self.loaded
+    }
+}
+
+pub struct App {
+    pub config: AppConfig,
+    pub client: Option<Client>,
+    /// First launch: ask for address and token.
+    pub setup: bool,
+    pub connecting: bool,
+    pub screen: Screen,
+    pub error: Option<String>,
+    pub status: Option<Status>,
+    pub drives: Option<Vec<DriveInfo>>,
+    pub problems: Option<ProblemList>,
+    pub activity: Option<Vec<ActivityEntry>>,
+    pub overview: Overview,
+    pub library: Library,
+    pub problems_ui: Problems,
+    pub settings: SettingsScreen,
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    Noop,
+    Tick,
+    Navigate(Screen),
+    DismissError,
+    // connection
+    ServerChanged(String),
+    TokenChanged(String),
+    Connect,
+    Connected(Res<Status>),
+    // data
+    StatusLoaded(Res<Status>),
+    DrivesLoaded(Res<Vec<DriveInfo>>),
+    ProblemsLoaded(Res<ProblemList>),
+    ActivityLoaded(Res<Vec<ActivityEntry>>),
+    // overview
+    OverviewSearch(String),
+    OverviewSubmit,
+    QuickLoaded(u64, Res<TitlePage>),
+    // library
+    LibrarySearch(String),
+    LibraryFilter(LibFilter),
+    LibraryPage(u32),
+    TitlesLoaded(u64, Res<TitlePage>),
+    OpenTitle(String),
+    TitleLoaded(Res<TitleDetail>),
+    CloseDetail,
+    SelectSeason(i32),
+    SelectFile(i64),
+    CopyPath(String),
+    OpenFolder(String),
+    // problems
+    ProblemKindFilter(Option<ProblemKind>),
+    ShowDismissed(bool),
+    Dismiss(i64),
+    Dismissed(Res<()>),
+    ShowProblemsOf(ProblemKind),
+    // settings
+    SettingsLoaded(Res<Settings>),
+    Edit(Edit),
+    SaveSettings,
+    SettingsSaved(Res<Settings>),
+    RevertSettings,
+    RescanNow,
+    ScanRequested(Res<mediaorg_api::ScanStarted>),
+    DetectDrives,
+    Detected(Res<Vec<DriveCandidate>>),
+    AddCandidate(usize),
+    SetTheme(ThemeChoice),
+}
+
+/// Edits to the settings draft.
+#[derive(Debug, Clone)]
+pub enum Edit {
+    DriveLabel(usize, String),
+    DriveRoot(usize, String),
+    DriveRole(usize, DriveRole),
+    DriveRemovable(usize, bool),
+    RemoveDrive(usize),
+    MovieDirs(String),
+    TvDirs(String),
+    Extensions(String),
+    Ignore(String),
+    WatchLive(bool),
+    FullScan(String),
+    ManualScan(bool),
+    KeepDays(String),
+    PlexEnabled(bool),
+    PlexUrl(String),
+    WeeklySummary(bool),
+    MapServer(usize, String),
+    MapClient(usize, String),
+    AddMap,
+    RemoveMap(usize),
+}
+
+impl App {
+    pub fn boot() -> (Self, Task<Message>) {
+        let saved = config::load();
+        let setup = saved.is_none();
+        let config = saved.unwrap_or_default();
+        let client = (!setup).then(|| Client::new(&config.server, &config.token));
+        let mut app = App {
+            settings: SettingsScreen {
+                server: config.server.clone(),
+                token: config.token.clone(),
+                ..Default::default()
+            },
+            config,
+            client,
+            setup,
+            connecting: false,
+            screen: Screen::Overview,
+            error: None,
+            status: None,
+            drives: None,
+            problems: None,
+            activity: None,
+            overview: Overview::default(),
+            library: Library {
+                page: 1,
+                ..Default::default()
+            },
+            problems_ui: Problems::default(),
+        };
+        // Development aid: open a given screen (and title) at launch, e.g.
+        // MEDIAORG_START=library:m-alien-1979
+        let mut start_title = None;
+        if let Ok(start) = std::env::var("MEDIAORG_START") {
+            let (screen, title) = start.split_once(':').unwrap_or((&start, ""));
+            if let Some(s) = Screen::ALL
+                .into_iter()
+                .find(|s| s.label().eq_ignore_ascii_case(screen))
+            {
+                app.screen = s;
+            }
+            start_title = Some(title.to_string()).filter(|t| !t.is_empty());
+        }
+        let mut tasks = Vec::new();
+        if !app.setup {
+            tasks.push(app.refresh());
+            tasks.push(app.load_settings());
+            if let (Some(id), Some(c)) = (start_title, app.client()) {
+                tasks.push(Task::perform(c.title(id), Message::TitleLoaded));
+            }
+        }
+        (app, Task::batch(tasks))
+    }
+
+    pub fn title(&self) -> String {
+        "Media Organizer".into()
+    }
+
+    pub fn theme(&self) -> Theme {
+        match self.config.theme {
+            ThemeChoice::Dark => style::dark_theme(),
+            ThemeChoice::Light => Theme::Light,
+        }
+    }
+
+    pub fn subscription(&self) -> Subscription<Message> {
+        if self.client.is_some() && !self.setup {
+            iced::time::every(REFRESH).map(|_| Message::Tick)
+        } else {
+            Subscription::none()
+        }
+    }
+
+    pub fn view(&self) -> iced::Element<'_, Message> {
+        ui::view(self)
+    }
+
+    fn client(&self) -> Option<Client> {
+        self.client.clone()
+    }
+
+    fn load_settings(&self) -> Task<Message> {
+        match self.client() {
+            Some(c) => Task::perform(c.settings(), Message::SettingsLoaded),
+            None => Task::none(),
+        }
+    }
+
+    pub fn titles_query(&self) -> TitlesQuery {
+        let l = &self.library;
+        let mut q = TitlesQuery {
+            q: Some(l.search.trim().to_string()).filter(|s| !s.is_empty()),
+            page: l.page.max(1),
+            per_page: PER_PAGE,
+            ..Default::default()
+        };
+        match &l.filter {
+            None | Some(LibFilter::All) => {}
+            Some(LibFilter::Movies) => q.kind = Some(TitleKind::Movie),
+            Some(LibFilter::Tv) => q.kind = Some(TitleKind::Show),
+            Some(LibFilter::Drive(d)) => q.drive = Some(d.clone()),
+            Some(LibFilter::Problems) => q.problems = true,
+        }
+        q
+    }
+
+    fn load_titles(&mut self) -> Task<Message> {
+        let Some(c) = self.client() else {
+            return Task::none();
+        };
+        self.library.seq += 1;
+        self.library.loading = true;
+        let seq = self.library.seq;
+        Task::perform(c.titles(self.titles_query()), move |r| {
+            Message::TitlesLoaded(seq, r)
+        })
+    }
+
+    fn load_problems(&self) -> Task<Message> {
+        match self.client() {
+            Some(c) => Task::perform(
+                c.problems(None, self.problems_ui.show_dismissed),
+                Message::ProblemsLoaded,
+            ),
+            None => Task::none(),
+        }
+    }
+
+    /// Reload what the current screen shows.
+    fn refresh(&mut self) -> Task<Message> {
+        let Some(c) = self.client() else {
+            return Task::none();
+        };
+        let mut tasks = vec![Task::perform(c.clone().status(), Message::StatusLoaded)];
+        match self.screen {
+            Screen::Overview => {
+                tasks.push(Task::perform(c.clone().drives(), Message::DrivesLoaded));
+                tasks.push(self.load_problems());
+            }
+            Screen::Library => {
+                tasks.push(Task::perform(c.clone().drives(), Message::DrivesLoaded));
+                tasks.push(self.load_titles());
+            }
+            Screen::Drives => {
+                tasks.push(Task::perform(c.clone().drives(), Message::DrivesLoaded));
+                tasks.push(self.load_problems());
+                tasks.push(Task::perform(
+                    c.clone().activity(10),
+                    Message::ActivityLoaded,
+                ));
+            }
+            Screen::Problems => tasks.push(self.load_problems()),
+            Screen::Activity => tasks.push(Task::perform(
+                c.clone().activity(300),
+                Message::ActivityLoaded,
+            )),
+            Screen::Settings => {
+                tasks.push(Task::perform(c.clone().drives(), Message::DrivesLoaded))
+            }
+        }
+        Task::batch(tasks)
+    }
+
+    fn fail(&mut self, e: String) {
+        self.error = Some(e);
+    }
+
+    pub fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Noop => Task::none(),
+            Message::Tick => self.refresh(),
+            Message::Navigate(screen) => {
+                self.screen = screen;
+                let mut t = vec![self.refresh()];
+                if screen == Screen::Settings && !self.settings.dirty() {
+                    t.push(self.load_settings());
+                }
+                Task::batch(t)
+            }
+            Message::DismissError => {
+                self.error = None;
+                Task::none()
+            }
+
+            // ----- connection -----
+            Message::ServerChanged(s) => {
+                self.settings.server = s;
+                Task::none()
+            }
+            Message::TokenChanged(t) => {
+                self.settings.token = t;
+                Task::none()
+            }
+            Message::Connect => {
+                let c = Client::new(self.settings.server.trim(), self.settings.token.trim());
+                self.connecting = true;
+                Task::perform(c.status(), Message::Connected)
+            }
+            Message::Connected(r) => {
+                self.connecting = false;
+                match r {
+                    Ok(status) => {
+                        self.config.server = self.settings.server.trim().to_string();
+                        self.config.token = self.settings.token.trim().to_string();
+                        if let Err(e) = config::save(&self.config) {
+                            self.fail(format!("connected, but could not save the app config: {e}"));
+                        } else {
+                            self.error = None;
+                        }
+                        self.client = Some(Client::new(&self.config.server, &self.config.token));
+                        self.status = Some(status);
+                        self.setup = false;
+                        self.library.result = None;
+                        Task::batch([self.refresh(), self.load_settings()])
+                    }
+                    Err(e) => {
+                        self.fail(e);
+                        Task::none()
+                    }
+                }
+            }
+
+            // ----- data -----
+            Message::StatusLoaded(r) => {
+                match r {
+                    Ok(s) => {
+                        self.status = Some(s);
+                        if self
+                            .error
+                            .as_deref()
+                            .is_some_and(|e| e.starts_with("cannot reach"))
+                        {
+                            self.error = None;
+                        }
+                    }
+                    Err(e) => {
+                        self.status = None;
+                        self.fail(e);
+                    }
+                }
+                Task::none()
+            }
+            Message::DrivesLoaded(r) => {
+                match r {
+                    Ok(d) => self.drives = Some(d),
+                    Err(e) => self.fail(e),
+                }
+                Task::none()
+            }
+            Message::ProblemsLoaded(r) => {
+                match r {
+                    Ok(p) => self.problems = Some(p),
+                    Err(e) => self.fail(e),
+                }
+                Task::none()
+            }
+            Message::ActivityLoaded(r) => {
+                match r {
+                    Ok(a) => self.activity = Some(a),
+                    Err(e) => self.fail(e),
+                }
+                Task::none()
+            }
+
+            // ----- overview -----
+            Message::OverviewSearch(s) => {
+                self.overview.search = s;
+                let q = self.overview.search.trim().to_string();
+                if q.is_empty() {
+                    self.overview.quick = None;
+                    return Task::none();
+                }
+                let Some(c) = self.client() else {
+                    return Task::none();
+                };
+                self.overview.seq += 1;
+                let seq = self.overview.seq;
+                let query = TitlesQuery {
+                    q: Some(q),
+                    page: 1,
+                    per_page: 8,
+                    ..Default::default()
+                };
+                Task::perform(c.titles(query), move |r| Message::QuickLoaded(seq, r))
+            }
+            Message::QuickLoaded(seq, r) => {
+                if seq == self.overview.seq {
+                    match r {
+                        Ok(p) => self.overview.quick = Some(p),
+                        Err(e) => self.fail(e),
+                    }
+                }
+                Task::none()
+            }
+            Message::OverviewSubmit => {
+                self.library.search = self.overview.search.clone();
+                self.library.filter = None;
+                self.library.page = 1;
+                self.update(Message::Navigate(Screen::Library))
+            }
+
+            // ----- library -----
+            Message::LibrarySearch(s) => {
+                self.library.search = s;
+                self.library.page = 1;
+                self.load_titles()
+            }
+            Message::LibraryFilter(f) => {
+                self.library.filter = if f == LibFilter::All { None } else { Some(f) };
+                self.library.page = 1;
+                self.load_titles()
+            }
+            Message::LibraryPage(p) => {
+                self.library.page = p.max(1);
+                self.load_titles()
+            }
+            Message::TitlesLoaded(seq, r) => {
+                if seq == self.library.seq {
+                    self.library.loading = false;
+                    match r {
+                        Ok(p) => self.library.result = Some(p),
+                        Err(e) => self.fail(e),
+                    }
+                }
+                Task::none()
+            }
+            Message::OpenTitle(id) => {
+                let Some(c) = self.client() else {
+                    return Task::none();
+                };
+                if self.screen != Screen::Library {
+                    self.screen = Screen::Library;
+                    if self.library.result.is_none() {
+                        let t = self.load_titles();
+                        self.library.detail_loading = Some(id.clone());
+                        return Task::batch([t, Task::perform(c.title(id), Message::TitleLoaded)]);
+                    }
+                }
+                self.library.detail_loading = Some(id.clone());
+                Task::perform(c.title(id), Message::TitleLoaded)
+            }
+            Message::TitleLoaded(r) => {
+                self.library.detail_loading = None;
+                match r {
+                    Ok(d) => {
+                        let same = self.library.detail.as_ref().map(|x| &x.summary.title_id)
+                            == Some(&d.summary.title_id);
+                        if !same {
+                            self.library.season = d.seasons.first().map(|s| s.season);
+                            self.library.selected_file = d.files.first().map(|f| f.id);
+                        }
+                        self.library.detail = Some(d);
+                    }
+                    Err(e) => self.fail(e),
+                }
+                Task::none()
+            }
+            Message::CloseDetail => {
+                self.library.detail = None;
+                Task::none()
+            }
+            Message::SelectSeason(s) => {
+                self.library.season = Some(s);
+                if let Some(d) = &self.library.detail {
+                    self.library.selected_file =
+                        d.files.iter().find(|f| f.season == Some(s)).map(|f| f.id);
+                }
+                Task::none()
+            }
+            Message::SelectFile(id) => {
+                self.library.selected_file = Some(id);
+                Task::none()
+            }
+            Message::CopyPath(p) => iced::clipboard::write(p),
+            Message::OpenFolder(path) => {
+                if let Some(target) = self.folder_target(&path)
+                    && let Err(e) = open_in_file_manager(&target)
+                {
+                    self.fail(e);
+                }
+                Task::none()
+            }
+
+            // ----- problems -----
+            Message::ProblemKindFilter(k) => {
+                self.problems_ui.kind = k;
+                Task::none()
+            }
+            Message::ShowDismissed(b) => {
+                self.problems_ui.show_dismissed = b;
+                self.load_problems()
+            }
+            Message::ShowProblemsOf(k) => {
+                self.problems_ui.kind = Some(k);
+                self.update(Message::Navigate(Screen::Problems))
+            }
+            Message::Dismiss(id) => match self.client() {
+                Some(c) => Task::perform(c.dismiss(id), Message::Dismissed),
+                None => Task::none(),
+            },
+            Message::Dismissed(r) => {
+                if let Err(e) = r {
+                    self.fail(e);
+                }
+                let mut t = vec![self.load_problems()];
+                if let (Some(c), Some(d)) = (self.client(), &self.library.detail) {
+                    t.push(Task::perform(
+                        c.title(d.summary.title_id.clone()),
+                        Message::TitleLoaded,
+                    ));
+                }
+                Task::batch(t)
+            }
+
+            // ----- settings -----
+            Message::SettingsLoaded(r) => {
+                match r {
+                    Ok(s) => {
+                        self.settings.form = SettingsForm::from(&s);
+                        self.settings.draft = Some(s.clone());
+                        self.settings.loaded = Some(s);
+                    }
+                    Err(e) => self.fail(e),
+                }
+                Task::none()
+            }
+            Message::Edit(e) => {
+                self.apply_edit(e);
+                Task::none()
+            }
+            Message::RevertSettings => {
+                if let Some(s) = self.settings.loaded.clone() {
+                    self.settings.form = SettingsForm::from(&s);
+                    self.settings.draft = Some(s);
+                }
+                self.settings.note = None;
+                Task::none()
+            }
+            Message::SaveSettings => {
+                let (Some(c), Some(s)) = (self.client(), self.settings.merged()) else {
+                    return Task::none();
+                };
+                if let Err(e) = s.validate() {
+                    self.settings.note = Some(e);
+                    return Task::none();
+                }
+                self.settings.saving = true;
+                self.settings.note = None;
+                Task::perform(c.save_settings(s), Message::SettingsSaved)
+            }
+            Message::SettingsSaved(r) => {
+                self.settings.saving = false;
+                match r {
+                    Ok(s) => {
+                        self.settings.form = SettingsForm::from(&s);
+                        self.settings.draft = Some(s.clone());
+                        self.settings.loaded = Some(s);
+                        self.settings.note =
+                            Some("Saved. The service is rescanning with the new settings.".into());
+                    }
+                    Err(e) => self.settings.note = Some(format!("Not saved: {e}")),
+                }
+                self.refresh()
+            }
+            Message::RescanNow => match self.client() {
+                Some(c) => Task::perform(c.scan(), Message::ScanRequested),
+                None => Task::none(),
+            },
+            Message::ScanRequested(r) => {
+                match r {
+                    Ok(s) => {
+                        self.settings.note = Some(
+                            if s.started {
+                                "Full scan started."
+                            } else {
+                                "A scan is already running."
+                            }
+                            .into(),
+                        )
+                    }
+                    Err(e) => self.fail(e),
+                }
+                self.refresh()
+            }
+            Message::DetectDrives => match self.client() {
+                Some(c) => Task::perform(c.detect(), Message::Detected),
+                None => Task::none(),
+            },
+            Message::Detected(r) => {
+                match r {
+                    Ok(c) => self.settings.candidates = Some(c),
+                    Err(e) => self.fail(e),
+                }
+                Task::none()
+            }
+            Message::AddCandidate(i) => {
+                let cand = self
+                    .settings
+                    .candidates
+                    .as_ref()
+                    .and_then(|c| c.get(i))
+                    .cloned();
+                if let (Some(c), Some(draft)) = (cand, self.settings.draft.as_mut()) {
+                    let mut n = draft.drives.len() + 1;
+                    while draft.drives.iter().any(|d| d.label == format!("drive{n}")) {
+                        n += 1;
+                    }
+                    draft.drives.push(DriveSetting {
+                        label: format!("drive{n}"),
+                        root: c.root.clone(),
+                        uuid: c.uuid.clone(),
+                        role: c.suggested_role,
+                        removable: c.root.starts_with("/run/media/"),
+                    });
+                    if let Some(list) = self.settings.candidates.as_mut() {
+                        list.remove(i);
+                    }
+                }
+                Task::none()
+            }
+            Message::SetTheme(t) => {
+                self.config.theme = t;
+                if let Err(e) = config::save(&self.config) {
+                    self.fail(e);
+                }
+                Task::none()
+            }
+        }
+    }
+
+    fn apply_edit(&mut self, e: Edit) {
+        let form = &mut self.settings.form;
+        match e {
+            Edit::MovieDirs(s) => return form.movie_dirs = s,
+            Edit::TvDirs(s) => return form.tv_dirs = s,
+            Edit::Extensions(s) => return form.extensions = s,
+            Edit::Ignore(s) => return form.ignore = s,
+            Edit::FullScan(s) => return form.full_scan = s,
+            Edit::KeepDays(s) => {
+                return form.keep_days = s.chars().filter(char::is_ascii_digit).collect();
+            }
+            Edit::ManualScan(manual) => {
+                form.full_scan = if manual {
+                    "manual".into()
+                } else {
+                    "03:00".into()
+                };
+                return;
+            }
+            _ => {}
+        }
+        let Some(d) = self.settings.draft.as_mut() else {
+            return;
+        };
+        match e {
+            Edit::DriveLabel(i, s) => {
+                if let Some(x) = d.drives.get_mut(i) {
+                    x.label = s;
+                }
+            }
+            Edit::DriveRoot(i, s) => {
+                if let Some(x) = d.drives.get_mut(i) {
+                    x.root = s;
+                }
+            }
+            Edit::DriveRole(i, r) => {
+                if let Some(x) = d.drives.get_mut(i) {
+                    x.role = r;
+                }
+            }
+            Edit::DriveRemovable(i, b) => {
+                if let Some(x) = d.drives.get_mut(i) {
+                    x.removable = b;
+                }
+            }
+            Edit::RemoveDrive(i) if i < d.drives.len() => {
+                d.drives.remove(i);
+            }
+            Edit::WatchLive(b) => d.scan.watch_live = b,
+            Edit::PlexEnabled(b) => d.plex.enabled = b,
+            Edit::PlexUrl(s) => d.plex.url = s,
+            Edit::WeeklySummary(b) => d.reports.weekly_summary = b,
+            Edit::MapServer(i, s) => {
+                if let Some(m) = d.open_folder.map.get_mut(i) {
+                    m.server = s;
+                }
+            }
+            Edit::MapClient(i, s) => {
+                if let Some(m) = d.open_folder.map.get_mut(i) {
+                    m.client = s;
+                }
+            }
+            Edit::AddMap => d.open_folder.map.push(FolderMap {
+                server: String::new(),
+                client: String::new(),
+            }),
+            Edit::RemoveMap(i) if i < d.open_folder.map.len() => {
+                d.open_folder.map.remove(i);
+            }
+            _ => {}
+        }
+    }
+
+    /// What "Open folder" opens for a file: its folder when the service is
+    /// on this machine, else the folder through a path mapping; `None` hides
+    /// the button.
+    pub fn folder_target(&self, abs_path: &str) -> Option<String> {
+        let folder = crate::format::parent(abs_path);
+        if self.client.as_ref().is_some_and(Client::is_local) {
+            return Some(folder.to_string());
+        }
+        let maps = &self.settings.loaded.as_ref()?.open_folder.map;
+        maps.iter()
+            .filter(|m| !m.server.is_empty() && folder.starts_with(&m.server))
+            .max_by_key(|m| m.server.len())
+            .map(|m| {
+                let rest = &folder[m.server.len()..];
+                format!("{}{}", m.client.trim_end_matches('/'), rest)
+            })
+    }
+}
+
+fn open_in_file_manager(target: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    let cmd = ("explorer", target.replace('/', "\\"));
+    #[cfg(target_os = "macos")]
+    let cmd = ("open", target.to_string());
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let cmd = ("xdg-open", target.to_string());
+    std::process::Command::new(cmd.0)
+        .arg(&cmd.1)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("could not open {target}: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mediaorg_api::settings::FolderMap;
+
+    fn app(server: &str) -> App {
+        let config = AppConfig {
+            server: server.into(),
+            token: "t".into(),
+            theme: ThemeChoice::Dark,
+        };
+        App {
+            client: Some(Client::new(server, "t")),
+            settings: SettingsScreen::default(),
+            config,
+            setup: false,
+            connecting: false,
+            screen: Screen::Overview,
+            error: None,
+            status: None,
+            drives: None,
+            problems: None,
+            activity: None,
+            overview: Overview::default(),
+            library: Library {
+                page: 1,
+                ..Default::default()
+            },
+            problems_ui: Problems::default(),
+        }
+    }
+
+    fn loaded(a: &mut App, s: Settings) {
+        let _ = a.update(Message::SettingsLoaded(Ok(s)));
+    }
+
+    #[test]
+    fn settings_edits_mark_dirty_and_merge() {
+        let mut a = app("http://localhost:8740");
+        let mut s = Settings::default();
+        s.drives.push(DriveSetting {
+            label: "drive1".into(),
+            root: "/mnt/media1".into(),
+            uuid: None,
+            role: DriveRole::Mixed,
+            removable: false,
+        });
+        loaded(&mut a, s);
+        assert!(!a.settings.dirty());
+
+        let _ = a.update(Message::Edit(Edit::DriveRole(0, DriveRole::Movies)));
+        let _ = a.update(Message::Edit(Edit::MovieDirs("Movies,  Films ,".into())));
+        let _ = a.update(Message::Edit(Edit::KeepDays("3x0".into())));
+        let _ = a.update(Message::Edit(Edit::ManualScan(true)));
+        assert!(a.settings.dirty());
+        let m = a.settings.merged().unwrap();
+        assert_eq!(m.drives[0].role, DriveRole::Movies);
+        assert_eq!(m.library.movie_dirs, ["Movies", "Films"]);
+        assert_eq!(m.activity.keep_days, 30);
+        assert_eq!(m.scan.full_scan, "manual");
+        assert!(m.validate().is_ok());
+
+        let _ = a.update(Message::RevertSettings);
+        assert!(!a.settings.dirty());
+    }
+
+    #[test]
+    fn library_query_follows_filters() {
+        let mut a = app("http://localhost:8740");
+        a.library.search = "  alien ".into();
+        a.library.filter = Some(LibFilter::Drive("drive2".into()));
+        a.library.page = 3;
+        let q = a.titles_query();
+        assert_eq!(q.q.as_deref(), Some("alien"));
+        assert_eq!(q.drive.as_deref(), Some("drive2"));
+        assert_eq!((q.page, q.per_page, q.problems), (3, PER_PAGE, false));
+        a.library.filter = Some(LibFilter::Tv);
+        assert_eq!(a.titles_query().kind, Some(TitleKind::Show));
+    }
+
+    #[test]
+    fn open_folder_target() {
+        let path = "/mnt/media1/Movies/Alien (1979)/Alien (1979).mkv";
+        // On the server: the folder itself.
+        assert_eq!(
+            app("http://localhost:8740").folder_target(path).as_deref(),
+            Some("/mnt/media1/Movies/Alien (1979)")
+        );
+
+        // On another PC: hidden without a mapping, mapped with one.
+        let mut remote = app("http://plexbox:8740");
+        assert_eq!(remote.folder_target(path), None);
+        let mut s = Settings::default();
+        s.open_folder.map = vec![
+            FolderMap {
+                server: "/mnt".into(),
+                client: "smb://plexbox/mnt".into(),
+            },
+            FolderMap {
+                server: "/mnt/media1".into(),
+                client: "smb://plexbox/media1/".into(),
+            },
+        ];
+        loaded(&mut remote, s);
+        assert_eq!(
+            remote.folder_target(path).as_deref(),
+            Some("smb://plexbox/media1/Movies/Alien (1979)")
+        );
+    }
+
+    #[test]
+    fn stale_title_results_are_ignored() {
+        let mut a = app("http://localhost:8740");
+        a.library.seq = 5;
+        let page = |total| TitlePage {
+            total,
+            page: 1,
+            per_page: PER_PAGE,
+            items: vec![],
+        };
+        let _ = a.update(Message::TitlesLoaded(4, Ok(page(1))));
+        assert!(a.library.result.is_none());
+        let _ = a.update(Message::TitlesLoaded(5, Ok(page(2))));
+        assert_eq!(a.library.result.as_ref().unwrap().total, 2);
+    }
+}

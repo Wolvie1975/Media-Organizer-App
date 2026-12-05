@@ -1,0 +1,177 @@
+//! Views. `view` draws the window: sidebar, error banner and current screen.
+
+mod activity;
+mod drives;
+mod library;
+mod overview;
+mod problems;
+mod settings;
+mod setup;
+
+use iced::widget::{Space, button, column, container, row, text};
+use iced::{Alignment, Color, Element, Fill, Length};
+
+use crate::app::{App, Message, Screen};
+use crate::{format, style};
+
+pub fn view(app: &App) -> Element<'_, Message> {
+    if app.setup {
+        return setup::view(app);
+    }
+    let body = match app.screen {
+        Screen::Overview => overview::view(app),
+        Screen::Library => library::view(app),
+        Screen::Drives => drives::view(app),
+        Screen::Problems => problems::view(app),
+        Screen::Activity => activity::view(app),
+        Screen::Settings => settings::view(app),
+    };
+    let mut main = column![].spacing(12).padding(20).width(Fill).height(Fill);
+    if let Some(e) = &app.error {
+        main = main.push(error_banner(e));
+    }
+    main = main.push(body);
+    row![sidebar(app), main].into()
+}
+
+fn sidebar(app: &App) -> Element<'_, Message> {
+    let mut nav = column![text("Media Organizer").size(18), Space::new().height(16)].spacing(4);
+    for s in Screen::ALL {
+        let mut label = row![text(s.label())].spacing(8).align_y(Alignment::Center);
+        if s == Screen::Problems
+            && let Some(n) = app
+                .status
+                .as_ref()
+                .map(|st| st.problem_count)
+                .filter(|n| *n > 0)
+        {
+            label = label
+                .push(Space::new().width(Fill))
+                .push(text(n.to_string()).size(12));
+        }
+        nav = nav.push(
+            button(label.width(Fill))
+                .width(Fill)
+                .padding([8, 12])
+                .style(style::nav(app.screen == s))
+                .on_press(Message::Navigate(s)),
+        );
+    }
+    let (dot, state) = match &app.status {
+        Some(st) if st.scanning => (color(0xe0a43a), "Scanning…".to_string()),
+        Some(st) if st.watching => (color(0x3fb37f), "Watching live".to_string()),
+        Some(_) => (color(0x9ca3af), "Connected".to_string()),
+        None => (color(0xe5534b), "Not connected".to_string()),
+    };
+    let footer = column![
+        row![text("●").color(dot).size(12), text(state).size(13)]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        text(
+            app.client
+                .as_ref()
+                .map(|c| c.base().to_string())
+                .unwrap_or_default()
+        )
+        .size(11)
+        .style(text::secondary),
+        text(match &app.status {
+            Some(s) => format!("service {} · app {}", s.version, env!("CARGO_PKG_VERSION")),
+            None => format!("app {}", env!("CARGO_PKG_VERSION")),
+        })
+        .size(11)
+        .style(text::secondary),
+    ]
+    .spacing(4);
+    container(column![nav, Space::new().height(Fill), footer].height(Fill))
+        .width(200)
+        .height(Fill)
+        .padding(16)
+        .style(style::sidebar)
+        .into()
+}
+
+fn error_banner(e: &str) -> Element<'_, Message> {
+    container(
+        row![
+            text(e).width(Fill),
+            button(text("Dismiss").size(13))
+                .style(button::text)
+                .on_press(Message::DismissError)
+        ]
+        .align_y(Alignment::Center)
+        .spacing(12),
+    )
+    .padding([8, 12])
+    .width(Fill)
+    .style(style::error_banner)
+    .into()
+}
+
+// ----- shared pieces -----
+
+pub fn color(hex: u32) -> Color {
+    Color::from_rgb8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+pub fn heading(title: &str) -> Element<'_, Message> {
+    text(title).size(24).into()
+}
+
+pub fn section(title: &str) -> Element<'_, Message> {
+    text(title).size(16).style(text::secondary).into()
+}
+
+pub fn card<'a>(content: impl Into<Element<'a, Message>>) -> container::Container<'a, Message> {
+    container(content).padding(16).style(style::card)
+}
+
+pub fn badge<'a>(label: impl text::IntoFragment<'a>, c: Color) -> Element<'a, Message> {
+    container(text(label).size(12))
+        .padding([2, 8])
+        .style(style::badge(c))
+        .into()
+}
+
+pub fn drive_badge(label: &str) -> Element<'_, Message> {
+    let c = match label {
+        "split" => color(0x4fc3d9),
+        "both" => color(0xe0a43a),
+        _ => color(0x9ca3af),
+    };
+    badge(label, c)
+}
+
+/// Used/total bar for a drive.
+pub fn usage_bar<'a>(total: Option<i64>, free: Option<i64>) -> Element<'a, Message> {
+    match (total, free) {
+        (Some(t), Some(f)) if t > 0 => {
+            let used = (t - f).max(0);
+            column![
+                iced::widget::progress_bar(0.0..=1.0, used as f32 / t as f32).girth(8),
+                text(format!(
+                    "{} used of {} · {} free",
+                    format::bytes(used),
+                    format::bytes(t),
+                    format::bytes(f)
+                ))
+                .size(12)
+                .style(text::secondary),
+            ]
+            .spacing(4)
+            .into()
+        }
+        _ => text("Size unknown until the drive is scanned")
+            .size(12)
+            .style(text::secondary)
+            .into(),
+    }
+}
+
+pub fn empty<'a>(msg: impl text::IntoFragment<'a>) -> Element<'a, Message> {
+    container(text(msg).style(text::secondary))
+        .padding(24)
+        .width(Fill)
+        .center_x(Length::Fill)
+        .into()
+}

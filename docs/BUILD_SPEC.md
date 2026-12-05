@@ -47,6 +47,7 @@ Development happens on Windows; only Fedora is deployed to. This affects the bui
 - **Paths are stored with `/` separators.** `rel_path` is always stored with forward slashes, whatever the OS, and `abs_path` is joined with the drive root.
 - **Release builds are made on the server.** Cross-compiling the GUI from Windows to Linux isn't worth the trouble: the server builds from source (section 7).
 - **Running the service locally:** copy `packaging/dev-config.example.toml` to `dev/config.toml` (git-ignored), list test drives in `dev/data/settings.toml`, and run `cargo run -p mediaorg-service -- --config dev/config.toml`. The config path can also come from `$MEDIAORG_CONFIG`.
+- **Running the app locally:** `cargo run -p mediaorg-app`. `$MEDIAORG_APP_CONFIG` points it at a different `app.toml` (useful against a test service), and `$MEDIAORG_START=library:m-alien-1979` opens a given screen and title at launch.
 - **Line endings:** add a `.gitattributes` with `* text=auto eol=lf` so the systemd unit, `.desktop` file and install script keep LF endings when committed from Windows. A shell script with CRLF endings fails on Fedora.
 - **Before merging phases 2 to 5,** pull the branch on the server and run `cargo test` there, so the Linux-only code is tested too.
 

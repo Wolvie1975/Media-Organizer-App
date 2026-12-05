@@ -1,0 +1,48 @@
+//! First launch: service address and token.
+
+use iced::widget::{button, column, container, text, text_input};
+use iced::{Element, Fill};
+
+use crate::app::{App, Message};
+use crate::style;
+
+pub fn view(app: &App) -> Element<'_, Message> {
+    let s = &app.settings;
+    let connect = button(text(if app.connecting {
+        "Connecting…"
+    } else {
+        "Connect"
+    }))
+    .padding([8, 20])
+    .on_press_maybe((!app.connecting && !s.token.trim().is_empty()).then_some(Message::Connect));
+    let mut form = column![
+        text("Media Organizer").size(28),
+        text("Connect to the Media Organizer service (mediaorgd) on your Plex server.")
+            .style(text::secondary),
+        text("Service address").size(14),
+        text_input("http://localhost:8740", &s.server)
+            .on_input(Message::ServerChanged)
+            .padding(8),
+        text("Token").size(14),
+        text_input("from /etc/mediaorg/config.toml", &s.token)
+            .on_input(Message::TokenChanged)
+            .on_submit(Message::Connect)
+            .secure(true)
+            .padding(8),
+        text("On the server, the token is in /etc/mediaorg/config.toml (install.sh prints it).")
+            .size(12)
+            .style(text::secondary),
+        connect,
+    ]
+    .spacing(10)
+    .max_width(460);
+    if let Some(e) = &app.error {
+        form = form.push(
+            container(text(e))
+                .padding(10)
+                .width(Fill)
+                .style(style::error_banner),
+        );
+    }
+    container(form).center(Fill).into()
+}
