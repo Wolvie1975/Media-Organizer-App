@@ -132,6 +132,28 @@ impl Catalog {
         Ok(())
     }
 
+    /// Write a consistent copy of the catalog to `dest` (which must not exist),
+    /// without secrets: the Plex token never leaves the server in a backup.
+    pub fn backup_to(&self, dest: &Path) -> Result<()> {
+        self.conn
+            .execute("VACUUM INTO ?1", [dest.to_string_lossy().as_ref()])?;
+        let copy = Connection::open(dest)?;
+        copy.execute("DELETE FROM secrets", [])?;
+        copy.execute_batch("VACUUM")?;
+        Ok(())
+    }
+
+    /// Size of the database in bytes (pages in use, WAL not included).
+    pub fn size_bytes(&self) -> Result<i64> {
+        let pages: i64 = self
+            .conn
+            .pragma_query_value(None, "page_count", |r| r.get(0))?;
+        let size: i64 = self
+            .conn
+            .pragma_query_value(None, "page_size", |r| r.get(0))?;
+        Ok(pages * size)
+    }
+
     pub fn schema_version(&self) -> Result<i64> {
         Ok(self
             .conn

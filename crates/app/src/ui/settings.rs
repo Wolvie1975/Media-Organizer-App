@@ -5,7 +5,7 @@ use iced::widget::{
     Space, button, checkbox, column, pick_list, row, scrollable, text, text_input, toggler,
 };
 use iced::{Alignment, Element, Fill};
-use mediaorg_api::{DriveRole, Settings};
+use mediaorg_api::{DriveRole, ReportFormat, ReportKind, Settings};
 
 use super::{badge, card, empty, heading, section};
 use crate::app::{App, Edit, Message};
@@ -260,20 +260,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     );
     col = col.push(card(maps).width(Fill));
 
-    // Reports.
-    col = col.push(
-        card(
-            column![
-                section("Reports"),
-                checkbox(draft.reports.weekly_summary)
-                    .label("Write a weekly summary on the server")
-                    .on_toggle(|b| Message::Edit(Edit::WeeklySummary(b))),
-                hint("Exports and the weekly summary arrive in phase 5."),
-            ]
-            .spacing(10),
-        )
-        .width(Fill),
-    );
+    col = col.push(card(reports_section(app, draft)).width(Fill));
 
     // Appearance (app side, applies immediately).
     let dark = app.config.theme == ThemeChoice::Dark;
@@ -296,6 +283,21 @@ pub fn view(app: &App) -> Element<'_, Message> {
                         env!("CARGO_PKG_VERSION"),
                         st.map(|x| x.version.as_str()).unwrap_or("?")
                     ))
+                ),
+                field(
+                    "Catalog",
+                    row![
+                        text(
+                            st.map(|x| format::bytes(x.catalog_bytes))
+                                .unwrap_or_else(|| "?".into())
+                        ),
+                        button(text("Back up catalog").size(12))
+                            .style(button::secondary)
+                            .on_press_maybe((!app.export.busy).then_some(Message::BackupCatalog)),
+                        hint("Saves a copy to your Downloads folder (without the Plex token)."),
+                    ]
+                    .spacing(12)
+                    .align_y(Alignment::Center)
                 ),
             ]
             .spacing(10),
@@ -503,6 +505,49 @@ fn plex_section<'a>(app: &'a App, draft: &'a Settings) -> Element<'a, Message> {
         col = col.push(text(n).size(13));
     }
     col.into()
+}
+
+fn reports_section<'a>(app: &'a App, draft: &'a Settings) -> Element<'a, Message> {
+    let idle = !app.export.busy;
+    let mut col = column![
+        section("Reports"),
+        hint("Exports are saved to your Downloads folder. CSV opens in a spreadsheet; HTML is a page you can search and sort."),
+    ]
+    .spacing(10);
+    for kind in [
+        ReportKind::Inventory,
+        ReportKind::Problems,
+        ReportKind::Duplicates,
+        ReportKind::SplitShows,
+        ReportKind::MissingEpisodes,
+        ReportKind::Naming,
+        ReportKind::Plex,
+        ReportKind::Space,
+    ] {
+        let btn = |label, format| {
+            button(text(label).size(12))
+                .style(button::secondary)
+                .on_press_maybe(idle.then_some(Message::Export(kind, format, None)))
+        };
+        col = col.push(
+            row![
+                text(kind.title()).size(14).width(240),
+                btn("CSV", ReportFormat::Csv),
+                btn("HTML", ReportFormat::Html),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+    }
+    if let Some(note) = super::export_note(app) {
+        col = col.push(note);
+    }
+    col = col.push(
+        checkbox(draft.reports.weekly_summary)
+            .label("Write a weekly summary on the server")
+            .on_toggle(|b| Message::Edit(Edit::WeeklySummary(b))),
+    );
+    col.push(hint("Once a week (from 06:00) the service writes summary-<date>.html to the reports folder in its data folder (/var/lib/mediaorg/reports); the last 26 are kept.")).into()
 }
 
 fn hint_owned<'a>(s: String) -> Element<'a, Message> {

@@ -453,7 +453,7 @@ async fn never_modifies_the_library() {
 }
 
 #[tokio::test]
-async fn settings_validation_and_unfinished_routes() {
+async fn settings_validation_and_plex_test_without_token() {
     let f = fixture();
     let s = get(&f.app, "/settings").await;
     assert_eq!(s["drive"][0]["label"], "drive1");
@@ -474,12 +474,6 @@ async fn settings_validation_and_unfinished_routes() {
         StatusCode::BAD_REQUEST
     );
 
-    assert_eq!(
-        call(&f.app, "GET", "/reports/duplicates", Some(TOKEN), None)
-            .await
-            .0,
-        StatusCode::NOT_IMPLEMENTED
-    );
     // No token saved yet: the test fails cleanly.
     let (status, body) = call(&f.app, "POST", "/plex/test", Some(TOKEN), None).await;
     assert_eq!(status, StatusCode::OK);
@@ -763,4 +757,151 @@ async fn plex_sync_suggests_mapping_and_reports_mismatches() {
     let k = kinds(&get(&f.app, "/problems").await);
     assert!(!k.contains_key("plex_unmatched"), "{k:?}");
     assert_eq!(get(&f.app, "/status").await["plex"], Value::Null);
+}
+
+// ----- reports, backup, weekly summary -----
+
+async fn get_with_headers(app: &Router, uri: &str) -> (StatusCode, String, String, Vec<u8>) {
+    let req = Request::builder()
+        .uri(uri)
+        .header("Authorization", format!("Bearer {TOKEN}"))
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let h = |name| {
+        res.headers()
+            .get(name)
+            .map(|v| v.to_str().unwrap().to_string())
+            .unwrap_or_default()
+    };
+    let (ct, cd) = (h("content-type"), h("content-disposition"));
+    let body = res.into_body().collect().await.unwrap().to_bytes().to_vec();
+    (status, ct, cd, body)
+}
+
+#[tokio::test]
+async fn reports_csv_and_html() {
+    let f = fixture();
+    scan::full_scan(f.state.clone()).await.unwrap();
+
+    // Duplicates: Heat is on both drives; one row per copy.
+    let (status, ct, cd, body) = get_with_headers(&f.app, "/reports/duplicates").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(ct.starts_with("text/csv"), "{ct}");
+    assert!(
+        cd.contains("attachment; filename=\"mediaorg-duplicates-"),
+        "{cd}"
+    );
+    let csv = String::from_utf8(body).unwrap();
+    let lines: Vec<&str> = csv.trim_start_matches('\u{feff}').lines().collect();
+    assert_eq!(lines[0], "Problem,Title,Detail,Drive,File,Size,Bytes,Found");
+    assert_eq!(lines.len(), 3, "{csv}");
+    assert!(
+        lines
+            .iter()
+            .skip(1)
+            .all(|l| l.starts_with("Duplicate,Heat,"))
+    );
+    let drive2_heat = format!(
+        "{}/Movies/Heat (1995)/Heat (1995).mkv",
+        f.drive2.to_string_lossy()
+    );
+    assert!(csv.contains(&drive2_heat), "{csv}");
+
+    // Full inventory: every catalogued file, including unknown ones.
+    let (_, ct, _, body) = get_with_headers(&f.app, "/reports/inventory?format=html").await;
+    assert!(ct.starts_with("text/html"));
+    let html = String::from_utf8(body).unwrap();
+    assert!(html.starts_with("<!DOCTYPE html>"));
+    assert!(html.contains("<h1>Full inventory</h1>"));
+    let files = get(&f.app, "/status").await["file_count"].as_i64().unwrap();
+    assert_eq!(
+        html.matches("<tr>").count() as i64,
+        files + 1,
+        "rows + header"
+    );
+    assert!(html.contains("random clip.mkv"));
+    let (_, _, _, body) = get_with_headers(&f.app, "/reports/inventory").await;
+    let csv = String::from_utf8(body).unwrap();
+    assert_eq!(csv.lines().count() as i64, files + 1);
+
+    // Problems, filtered by kind; space by drive.
+    let (_, _, _, body) =
+        get_with_headers(&f.app, "/reports/problems?problem_kind=split_show").await;
+    let csv = String::from_utf8(body).unwrap();
+    assert!(
+        csv.lines()
+            .skip(1)
+            .all(|l| l.starts_with("Split show,Lost,")),
+        "{csv}"
+    );
+    let (_, _, _, body) = get_with_headers(&f.app, "/reports/space?format=html").await;
+    let html = String::from_utf8(body).unwrap();
+    assert!(
+        html.contains("TV: Lost") && html.contains("Movies ("),
+        "{html}"
+    );
+
+    assert_eq!(
+        get_with_headers(&f.app, "/reports/nope").await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        get_with_headers(&f.app, "/reports/inventory?format=pdf")
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
+async fn catalog_backup_and_size() {
+    let f = fixture();
+    scan::full_scan(f.state.clone()).await.unwrap();
+    f.state
+        .db(|c| c.set_secret("plex_token", "plex-secret"))
+        .unwrap();
+    assert!(
+        get(&f.app, "/status").await["catalog_bytes"]
+            .as_i64()
+            .unwrap()
+            > 0
+    );
+    let (status, ct, cd, body) = get_with_headers(&f.app, "/catalog/backup").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ct, "application/vnd.sqlite3");
+    assert!(cd.contains("mediaorg-catalog-"));
+    assert!(body.starts_with(b"SQLite format 3\0"));
+    let path = f.drive1.parent().unwrap().join("restored.db");
+    std::fs::write(&path, &body).unwrap();
+    let copy = Catalog::open(&path).unwrap();
+    assert_eq!(copy.secret("plex_token").unwrap(), None);
+    assert_eq!(
+        copy.file_count(None).unwrap(),
+        get(&f.app, "/status").await["file_count"].as_i64().unwrap()
+    );
+}
+
+#[tokio::test]
+async fn weekly_summary_once_a_week() {
+    use mediaorg_service::reports;
+    let f = fixture();
+    scan::full_scan(f.state.clone()).await.unwrap();
+    let day = |s: &str| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
+
+    let first = reports::weekly_summary_if_due(&f.state, day("2026-12-07"))
+        .unwrap()
+        .expect("first summary is written");
+    let html = std::fs::read_to_string(&first).unwrap();
+    assert!(html.contains("weekly summary, 2026-12-07"));
+    assert!(html.contains("Open problems") && html.contains("Duplicate"));
+    // Within the week: nothing; a week later: the next one.
+    assert!(
+        reports::weekly_summary_if_due(&f.state, day("2026-12-13"))
+            .unwrap()
+            .is_none()
+    );
+    let next = reports::weekly_summary_if_due(&f.state, day("2026-12-14")).unwrap();
+    assert!(next.unwrap().ends_with("summary-2026-12-14.html"));
 }

@@ -6,6 +6,7 @@ pub mod config;
 pub mod detect;
 pub mod platform;
 pub mod plex;
+pub mod reports;
 pub mod scan;
 pub mod schedule;
 pub mod state;

@@ -13,15 +13,16 @@ use axum::{Json, Router};
 use mediaorg_api::{
     ActivityEntry, ActivityQuery, ApiError, DriveCandidate, DriveInfo, FileInfo, PathMapSuggestion,
     PlexInfo, PlexStatus, PlexTestRequest, PlexTestResult, PlexTokenRequest, ProblemCount,
-    ProblemInfo, ProblemList, ProblemQuery, ScanStarted, SeasonInfo, Settings, SpaceBlock, Status,
-    TitleDetail, TitleKind, TitlePage, TitleQuery, TitleRow, TitleSummary,
+    ProblemInfo, ProblemList, ProblemQuery, ReportFormat, ReportKind, ReportQuery, ScanStarted,
+    SeasonInfo, Settings, SpaceBlock, Status, TitleDetail, TitleKind, TitlePage, TitleQuery,
+    TitleRow, TitleSummary,
 };
 use mediaorg_core::catalog::{Problem, TitleFilter};
 use mediaorg_core::parser::{self, ParseRules, SUBTITLE_EXTS, parse_path};
 use mediaorg_core::{Drive, FileKind, FileRecord, normalize};
 
 use crate::state::{Shared, blocking};
-use crate::{config, detect, platform, plex, scan, schedule};
+use crate::{config, detect, platform, plex, reports, scan, schedule};
 
 /// Shows using at least this share of a drive get their own block in the map.
 const LARGE_SHOW_PERCENT: i64 = 1;
@@ -40,7 +41,8 @@ pub fn router(state: Shared) -> Router {
         .route("/problems/{id}/dismiss", post(dismiss))
         .route("/activity", get(activity))
         .route("/scan", post(start_scan))
-        .route("/reports/{kind}", get(not_yet))
+        .route("/reports/{kind}", get(report))
+        .route("/catalog/backup", get(backup))
         .route("/settings", get(get_settings).put(put_settings))
         .route("/plex/status", get(plex_status))
         .route("/plex/test", post(plex_test))
@@ -93,24 +95,18 @@ async fn auth(State(state): State<Shared>, req: Request, next: Next) -> Response
     }
 }
 
-async fn not_yet() -> Error {
-    Error(
-        StatusCode::NOT_IMPLEMENTED,
-        "not available yet (reports arrive in phase 5)".into(),
-    )
-}
-
 // ----- status and drives -----
 
 async fn status(State(state): State<Shared>) -> ApiResult<Status> {
     let st = state.clone();
-    let (files, (movies, shows), problems, drives) = blocking(move || {
+    let (files, (movies, shows), problems, drives, catalog_bytes) = blocking(move || {
         st.db(|c| {
             Ok((
                 c.file_count(None)?,
                 c.title_counts()?,
                 c.problem_counts()?,
                 c.drives()?,
+                c.size_bytes()?,
             ))
         })
     })
@@ -131,6 +127,7 @@ async fn status(State(state): State<Shared>) -> ApiResult<Status> {
         movie_count: movies,
         show_count: shows,
         problem_count: problems.iter().map(|(_, n)| n).sum(),
+        catalog_bytes,
         plex,
     }))
 }
@@ -691,4 +688,72 @@ async fn plex_sync(State(state): State<Shared>) -> ApiResult<PlexStatus> {
 async fn plex_suggest(State(state): State<Shared>) -> ApiResult<Vec<PathMapSuggestion>> {
     let st = state.clone();
     Ok(Json(blocking(move || plex::suggest(&st)).await?))
+}
+
+// ----- reports and backup -----
+
+fn attachment(content_type: &'static str, name: &str, body: Vec<u8>) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, content_type.to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{name}\""),
+            ),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+async fn report(
+    State(state): State<Shared>,
+    Path(kind): Path<String>,
+    Query(q): Query<ReportQuery>,
+) -> Result<Response, Error> {
+    let kind = ReportKind::from_slug(&kind).ok_or_else(|| not_found("report"))?;
+    let format = q.format.unwrap_or_default();
+    let st = state.clone();
+    let body = blocking(move || {
+        let r = reports::build(
+            &st,
+            kind,
+            q.problem_kind,
+            q.include_dismissed.unwrap_or(false),
+        )?;
+        Ok(reports::render(&r, format))
+    })
+    .await?;
+    let content_type = match format {
+        ReportFormat::Csv => "text/csv; charset=utf-8",
+        ReportFormat::Html => "text/html; charset=utf-8",
+    };
+    Ok(attachment(
+        content_type,
+        &reports::file_name(kind, format),
+        body.into_bytes(),
+    ))
+}
+
+/// A consistent copy of the catalog, without the Plex token.
+async fn backup(State(state): State<Shared>) -> Result<Response, Error> {
+    let st = state.clone();
+    let bytes = blocking(move || {
+        let tmp = st
+            .data_dir()
+            .join(format!("backup-{}.db.tmp", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        let result = st
+            .db(|c| c.backup_to(&tmp))
+            .and_then(|()| Ok(std::fs::read(&tmp)?));
+        let _ = std::fs::remove_file(&tmp);
+        result
+    })
+    .await?;
+    state.log("backup", "catalog backup downloaded");
+    let name = format!(
+        "mediaorg-catalog-{}.db",
+        chrono::Local::now().format("%Y-%m-%d")
+    );
+    Ok(attachment("application/vnd.sqlite3", &name, bytes))
 }

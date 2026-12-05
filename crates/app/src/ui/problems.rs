@@ -1,10 +1,10 @@
-//! Problems: table with kind filter, Dismiss and a link to the title.
+//! Problems: table with kind filter, Dismiss, a link to the title and Export.
 
 use std::fmt;
 
 use iced::widget::{Space, button, checkbox, column, pick_list, row, scrollable, text};
 use iced::{Alignment, Element, Fill};
-use mediaorg_api::ProblemKind;
+use mediaorg_api::{ProblemKind, ReportFormat, ReportKind};
 
 use super::{badge, card, empty, heading};
 use crate::app::{App, Message};
@@ -32,9 +32,21 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .label("Show dismissed")
             .on_toggle(Message::ShowDismissed),
         Space::new().width(Fill),
-        text("Export (CSV/HTML) arrives with reports in phase 5")
-            .size(12)
-            .style(text::secondary),
+        text("Export").size(13).style(text::secondary),
+        button(text("CSV").size(12))
+            .style(button::secondary)
+            .on_press_maybe((!app.export.busy).then_some(Message::Export(
+                ReportKind::Problems,
+                ReportFormat::Csv,
+                ui.kind
+            ))),
+        button(text("HTML").size(12))
+            .style(button::secondary)
+            .on_press_maybe((!app.export.busy).then_some(Message::Export(
+                ReportKind::Problems,
+                ReportFormat::Html,
+                ui.kind
+            ))),
     ]
     .spacing(16)
     .align_y(Alignment::Center);
@@ -108,6 +120,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .spacing(12)
         .align_y(Alignment::Center),
         controls,
+        super::export_note(app).unwrap_or_else(|| Space::new().into()),
         body
     ]
     .spacing(14)

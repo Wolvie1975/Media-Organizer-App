@@ -175,3 +175,35 @@ pub fn empty<'a>(msg: impl text::IntoFragment<'a>) -> Element<'a, Message> {
         .center_x(Length::Fill)
         .into()
 }
+
+/// "Saved to …" with Open / Show in folder, after an export or backup.
+pub fn export_note(app: &App) -> Option<Element<'_, Message>> {
+    let e = &app.export;
+    if e.busy {
+        return Some(text("Preparing the file…").size(13).into());
+    }
+    Some(match e.last.as_ref()? {
+        Ok(path) => {
+            let mut r = row![text(format!("Saved to {path}")).size(13)]
+                .spacing(10)
+                .align_y(Alignment::Center);
+            if !path.ends_with(".db") {
+                r = r.push(
+                    button(text("Open").size(12))
+                        .style(button::secondary)
+                        .on_press(Message::OpenPath(path.clone())),
+                );
+            }
+            r.push(
+                button(text("Show in folder").size(12))
+                    .style(button::text)
+                    .on_press(Message::OpenPath(format::parent(path).to_string())),
+            )
+            .into()
+        }
+        Err(err) => text(format!("Export failed: {err}"))
+            .size(13)
+            .color(color(0xe5534b))
+            .into(),
+    })
+}

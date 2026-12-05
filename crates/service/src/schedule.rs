@@ -21,6 +21,7 @@ pub async fn run(state: Shared) {
         .filter(|&(h, m)| (start.hour(), start.minute()) >= (h, m))
         .map(|_| start.date_naive());
     let mut last_prune_day: Option<NaiveDate> = None;
+    let mut last_summary_check: Option<NaiveDate> = None;
     // The startup scan triggers the first Plex sync.
     let mut last_plex = std::time::Instant::now();
     let mut interval = tokio::time::interval(TICK);
@@ -60,6 +61,20 @@ pub async fn run(state: Shared) {
                 tokio::spawn(async move {
                     let _ = crate::plex::sync(st).await;
                 });
+            }
+        }
+
+        if state.settings().reports.weekly_summary
+            && now.hour() >= crate::reports::SUMMARY_HOUR
+            && last_summary_check != Some(today)
+        {
+            last_summary_check = Some(today);
+            let st = state.clone();
+            if let Err(e) =
+                blocking(move || crate::reports::weekly_summary_if_due(&st, today).map(|_| ()))
+                    .await
+            {
+                state.log("error", &format!("weekly summary failed: {e:#}"));
             }
         }
 

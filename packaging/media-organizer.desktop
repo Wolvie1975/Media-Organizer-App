@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Media Organizer
+GenericName=Media Library Organizer
+Comment=See where every movie and episode is across your drives
+# install.sh replaces @BINDIR@ with the folder it installs mediaorg to.
+Exec=@BINDIR@/mediaorg
+Icon=media-organizer
+Terminal=false
+Categories=AudioVideo;Video;Utility;
+Keywords=plex;movies;tv;shows;drives;duplicates;
+StartupNotify=true
+StartupWMClass=media-organizer

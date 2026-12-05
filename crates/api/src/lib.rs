@@ -22,6 +22,9 @@ pub struct Status {
     pub movie_count: i64,
     pub show_count: i64,
     pub problem_count: i64,
+    /// Catalog database size.
+    #[serde(default)]
+    pub catalog_bytes: i64,
     /// Present when Plex is enabled.
     #[serde(default)]
     pub plex: Option<PlexStatus>,
@@ -285,4 +288,104 @@ pub struct PlexInfo {
     pub watched: i64,
     pub view_count: i64,
     pub last_viewed_at: Option<i64>,
+}
+
+// ----- reports -----
+
+/// `GET /reports/{kind}?format=csv|html`. The problem reports list one row
+/// per file involved; `problems` takes an optional `problem_kind` filter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportKind {
+    Inventory,
+    Problems,
+    Duplicates,
+    SplitShows,
+    MissingEpisodes,
+    Naming,
+    Plex,
+    Space,
+}
+
+impl ReportKind {
+    pub const ALL: [ReportKind; 8] = [
+        ReportKind::Inventory,
+        ReportKind::Problems,
+        ReportKind::Duplicates,
+        ReportKind::SplitShows,
+        ReportKind::MissingEpisodes,
+        ReportKind::Naming,
+        ReportKind::Plex,
+        ReportKind::Space,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReportKind::Inventory => "inventory",
+            ReportKind::Problems => "problems",
+            ReportKind::Duplicates => "duplicates",
+            ReportKind::SplitShows => "split_shows",
+            ReportKind::MissingEpisodes => "missing_episodes",
+            ReportKind::Naming => "naming",
+            ReportKind::Plex => "plex",
+            ReportKind::Space => "space",
+        }
+    }
+
+    pub fn from_slug(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.as_str() == s)
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            ReportKind::Inventory => "Full inventory",
+            ReportKind::Problems => "Problems",
+            ReportKind::Duplicates => "Duplicates",
+            ReportKind::SplitShows => "Shows split across drives",
+            ReportKind::MissingEpisodes => "Missing episodes",
+            ReportKind::Naming => "Naming issues",
+            ReportKind::Plex => "Plex mismatches",
+            ReportKind::Space => "Space by drive",
+        }
+    }
+
+    /// The problem kinds a problem report covers; `None` for inventory and
+    /// space, empty for all problems.
+    pub fn problem_kinds(self) -> Option<Vec<ProblemKind>> {
+        match self {
+            ReportKind::Inventory | ReportKind::Space => None,
+            ReportKind::Problems => Some(vec![]),
+            ReportKind::Duplicates => Some(vec![ProblemKind::Duplicate]),
+            ReportKind::SplitShows => Some(vec![ProblemKind::SplitShow]),
+            ReportKind::MissingEpisodes => Some(vec![ProblemKind::MissingEpisode]),
+            ReportKind::Naming => Some(vec![ProblemKind::Naming]),
+            ReportKind::Plex => Some(vec![ProblemKind::PlexUnmatched, ProblemKind::PlexMissing]),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReportFormat {
+    #[default]
+    Csv,
+    Html,
+}
+
+impl ReportFormat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReportFormat::Csv => "csv",
+            ReportFormat::Html => "html",
+        }
+    }
+}
+
+/// Query string of `GET /reports/{kind}`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportQuery {
+    pub format: Option<ReportFormat>,
+    /// For `problems`: only this kind.
+    pub problem_kind: Option<ProblemKind>,
+    pub include_dismissed: Option<bool>,
 }

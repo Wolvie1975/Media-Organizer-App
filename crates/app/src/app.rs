@@ -8,11 +8,11 @@ use iced::{Subscription, Task, Theme};
 use mediaorg_api::settings::{DriveSetting, FolderMap, PathMap};
 use mediaorg_api::{
     ActivityEntry, DriveCandidate, DriveInfo, DriveRole, PathMapSuggestion, PlexStatus,
-    PlexTestRequest, PlexTestResult, ProblemKind, ProblemList, Settings, Status, TitleDetail,
-    TitleKind, TitlePage,
+    PlexTestRequest, PlexTestResult, ProblemKind, ProblemList, ReportFormat, ReportKind, Settings,
+    Status, TitleDetail, TitleKind, TitlePage,
 };
 
-use crate::client::{Client, Res, TitlesQuery};
+use crate::client::{Client, Download, Res, TitlesQuery};
 use crate::config::{self, AppConfig, ThemeChoice};
 use crate::{style, ui};
 
@@ -190,6 +190,15 @@ pub struct App {
     pub settings: SettingsScreen,
     /// Posters by title id: `None` while loading or when there is none.
     pub posters: HashMap<String, Option<image::Handle>>,
+    pub export: ExportState,
+}
+
+/// Report export and catalog backup (shown on Problems and Settings).
+#[derive(Debug, Default)]
+pub struct ExportState {
+    pub busy: bool,
+    /// Where the last file was saved, or why it failed.
+    pub last: Option<Result<String, String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -255,6 +264,11 @@ pub enum Message {
     SuggestPathMaps,
     PathMapsSuggested(Res<Vec<PathMapSuggestion>>),
     UseSuggestion(usize),
+    // reports and backup
+    Export(ReportKind, ReportFormat, Option<ProblemKind>),
+    BackupCatalog,
+    Saved(Res<String>),
+    OpenPath(String),
 }
 
 /// Edits to the settings draft.
@@ -315,6 +329,7 @@ impl App {
             },
             problems_ui: Problems::default(),
             posters: HashMap::new(),
+            export: ExportState::default(),
         };
         // Development aid: open a given screen (and title) at launch, e.g.
         // MEDIAORG_START=library:m-alien-1979
@@ -991,6 +1006,47 @@ impl App {
                 }
                 Task::none()
             }
+
+            // ----- reports and backup -----
+            Message::Export(kind, format, problem_kind) => {
+                let Some(c) = self.client() else {
+                    return Task::none();
+                };
+                self.export = ExportState {
+                    busy: true,
+                    last: None,
+                };
+                Task::perform(
+                    async move { save_download(c.report(kind, format, problem_kind).await?) },
+                    Message::Saved,
+                )
+            }
+            Message::BackupCatalog => {
+                let Some(c) = self.client() else {
+                    return Task::none();
+                };
+                self.export = ExportState {
+                    busy: true,
+                    last: None,
+                };
+                Task::perform(
+                    async move { save_download(c.backup().await?) },
+                    Message::Saved,
+                )
+            }
+            Message::Saved(r) => {
+                self.export = ExportState {
+                    busy: false,
+                    last: Some(r),
+                };
+                Task::none()
+            }
+            Message::OpenPath(p) => {
+                if let Err(e) = open_in_file_manager(&p) {
+                    self.fail(e);
+                }
+                Task::none()
+            }
         }
     }
 
@@ -1115,6 +1171,41 @@ fn use_suggestion(maps: &mut Vec<PathMap>, s: &PathMapSuggestion) {
     }
 }
 
+/// Folder downloads are saved to: the user's Downloads folder, else home.
+fn download_dir() -> std::path::PathBuf {
+    directories::UserDirs::new()
+        .and_then(|u| {
+            u.download_dir()
+                .map(std::path::Path::to_path_buf)
+                .or_else(|| Some(u.home_dir().to_path_buf()))
+        })
+        .unwrap_or_else(|| ".".into())
+}
+
+/// `name`, or `name (2).ext`, … if it exists.
+fn free_name(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
+        _ => (name, String::new()),
+    };
+    let mut path = dir.join(name);
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("{stem} ({n}){ext}"));
+        n += 1;
+    }
+    path
+}
+
+/// Save a download and return where it went.
+fn save_download(d: Download) -> Res<String> {
+    let dir = download_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let path = free_name(&dir, &d.name);
+    std::fs::write(&path, &d.bytes).map_err(|e| format!("cannot save {}: {e}", path.display()))?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
 fn open_in_file_manager(target: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     let cmd = ("explorer", target.replace('/', "\\"));
@@ -1159,11 +1250,22 @@ mod tests {
             },
             problems_ui: Problems::default(),
             posters: HashMap::new(),
+            export: ExportState::default(),
         }
     }
 
     fn loaded(a: &mut App, s: Settings) {
         let _ = a.update(Message::SettingsLoaded(Ok(s)));
+    }
+
+    #[test]
+    fn free_names_do_not_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(free_name(dir.path(), "a.csv"), dir.path().join("a.csv"));
+        std::fs::write(dir.path().join("a.csv"), "x").unwrap();
+        assert_eq!(free_name(dir.path(), "a.csv"), dir.path().join("a (2).csv"));
+        std::fs::write(dir.path().join("a (2).csv"), "x").unwrap();
+        assert_eq!(free_name(dir.path(), "a.csv"), dir.path().join("a (3).csv"));
     }
 
     #[test]

@@ -77,10 +77,15 @@ impl AppState {
 
     /// Folder for cached posters (next to settings.toml).
     pub fn poster_dir(&self) -> PathBuf {
+        self.data_dir().join("posters")
+    }
+
+    /// Where the catalog, settings, posters and reports live.
+    pub fn data_dir(&self) -> PathBuf {
         self.settings_path
             .parent()
-            .map(|p| p.join("posters"))
-            .unwrap_or_else(|| PathBuf::from("posters"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
     }
 
     pub fn rules(&self) -> ParseRules {

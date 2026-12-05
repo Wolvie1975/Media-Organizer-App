@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use mediaorg_api::{
     ActivityEntry, DriveCandidate, DriveInfo, PathMapSuggestion, PlexStatus, PlexTestRequest,
-    PlexTestResult, PlexTokenRequest, ProblemKind, ProblemList, ScanStarted, Settings, Status,
-    TitleDetail, TitleKind, TitlePage,
+    PlexTestResult, PlexTokenRequest, ProblemKind, ProblemList, ReportFormat, ReportKind,
+    ScanStarted, Settings, Status, TitleDetail, TitleKind, TitlePage,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -18,6 +18,13 @@ pub struct Client {
     base: String,
     token: String,
     http: reqwest::Client,
+}
+
+/// A file downloaded from the service (report or backup).
+#[derive(Debug, Clone)]
+pub struct Download {
+    pub name: String,
+    pub bytes: Vec<u8>,
 }
 
 /// Library query, mirrors `GET /titles`.
@@ -197,6 +204,53 @@ impl Client {
         self.get("/plex/path-map/suggest").await
     }
 
+    async fn download(self, req: reqwest::RequestBuilder, fallback: &str) -> Res<Download> {
+        let res = req
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .map_err(describe)?;
+        let status = res.status();
+        if !status.is_success() {
+            let body: Option<mediaorg_api::ApiError> = res.json().await.ok();
+            return Err(body.map_or_else(|| format!("the service answered {status}"), |e| e.error));
+        }
+        let name = res
+            .headers()
+            .get(reqwest::header::CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(attachment_name)
+            .unwrap_or_else(|| fallback.to_string());
+        let bytes = res.bytes().await.map_err(describe)?.to_vec();
+        Ok(Download { name, bytes })
+    }
+
+    pub async fn report(
+        self,
+        kind: ReportKind,
+        format: ReportFormat,
+        problem_kind: Option<ProblemKind>,
+    ) -> Res<Download> {
+        let mut req = self
+            .http
+            .get(format!("{}/reports/{}", self.base, kind.as_str()))
+            .timeout(Duration::from_secs(120))
+            .query(&[("format", format.as_str())]);
+        if let Some(k) = problem_kind {
+            req = req.query(&[("problem_kind", k.as_str())]);
+        }
+        let fallback = format!("mediaorg-{}.{}", kind.as_str(), format.as_str());
+        self.download(req, &fallback).await
+    }
+
+    pub async fn backup(self) -> Res<Download> {
+        let req = self
+            .http
+            .get(format!("{}/catalog/backup", self.base))
+            .timeout(Duration::from_secs(300));
+        self.download(req, "mediaorg-catalog.db").await
+    }
+
     /// Poster JPEG; `None` when the title has none.
     pub async fn poster(self, title_id: String) -> Res<Option<Vec<u8>>> {
         let res = self
@@ -212,6 +266,13 @@ impl Client {
             code => Err(format!("poster: the service answered {code}")),
         }
     }
+}
+
+/// `attachment; filename="x.csv"` -> `x.csv` (path parts removed).
+fn attachment_name(header: &str) -> Option<String> {
+    let name = header.split("filename=").nth(1)?.trim().trim_matches('"');
+    let name = name.rsplit(['/', '\\']).next()?.trim();
+    (!name.is_empty() && name != ".." && name != ".").then(|| name.to_string())
 }
 
 /// Percent-encode a path segment (title ids are ASCII-safe except for
@@ -248,6 +309,21 @@ mod tests {
         assert!(Client::new("http://[::1]:8740", "t").is_local());
         assert!(!Client::new("http://plexbox:8740", "t").is_local());
         assert!(!Client::new("http://192.168.1.10:8740", "t").is_local());
+    }
+
+    #[test]
+    fn attachment_names() {
+        assert_eq!(
+            attachment_name("attachment; filename=\"mediaorg-duplicates-2026-12-05.csv\"")
+                .as_deref(),
+            Some("mediaorg-duplicates-2026-12-05.csv")
+        );
+        assert_eq!(
+            attachment_name("attachment; filename=\"../../etc/passwd\"").as_deref(),
+            Some("passwd")
+        );
+        assert_eq!(attachment_name("attachment; filename=\"..\""), None);
+        assert_eq!(attachment_name("inline"), None);
     }
 
     #[test]

@@ -243,3 +243,20 @@ fn activity_and_secrets() {
     c.set_secret("plex_token", "b").unwrap();
     assert_eq!(c.secret("plex_token").unwrap().as_deref(), Some("b"));
 }
+
+#[test]
+fn backup_has_no_secrets() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Catalog::open(dir.path().join("catalog.db")).unwrap();
+    c.set_secret("plex_token", "secret").unwrap();
+    c.log_activity("2026-12-05T00:00:00Z", "scan", "hello")
+        .unwrap();
+    assert!(c.size_bytes().unwrap() > 0);
+    let dest = dir.path().join("backup.db");
+    c.backup_to(&dest).unwrap();
+    let copy = Catalog::open(&dest).unwrap();
+    assert_eq!(copy.secret("plex_token").unwrap(), None);
+    assert_eq!(copy.recent_activity(10).unwrap().len(), 1);
+    // The live catalog keeps its token.
+    assert_eq!(c.secret("plex_token").unwrap().as_deref(), Some("secret"));
+}

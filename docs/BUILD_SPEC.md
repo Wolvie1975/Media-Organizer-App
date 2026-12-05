@@ -64,6 +64,7 @@ media-organizer-app/
   packaging/
     mediaorgd.service     # systemd unit
     media-organizer.desktop
+    media-organizer.svg   # app icon
     install.sh            # creates user, dirs, config, token, sysctl, ACLs; installs binaries
   .gitattributes          # LF line endings
   docs/BUILD_SPEC.md
@@ -266,8 +267,11 @@ All calls send `X-Plex-Token`. Strictly read-only.
 ### Reports
 
 - The service keeps the `problems` table current after every scan or live change.
-- `GET /reports/{kind}` returns a report as CSV or a self-contained HTML page: full inventory, duplicates, split shows, missing episodes, naming issues, Plex mismatches, and space by drive.
-- Optional weekly summary written to `/var/lib/mediaorg/reports/` (setting, off by default).
+- `GET /reports/{kind}` returns a report as CSV or a self-contained HTML page: full inventory (`inventory`), all problems (`problems`, optionally one `problem_kind`), duplicates, split shows, missing episodes, naming issues, Plex mismatches (`plex`), and space by drive (`space`). Problem reports have one row per file involved, so a duplicate lists each copy with its drive, path and size. Dismissed problems are left out unless `include_dismissed=true`.
+- CSV is RFC 4180 with a UTF-8 byte order mark (so spreadsheets read accented titles), with sizes both readable and in bytes. HTML works offline, follows the light or dark theme, and can be filtered and sorted by column.
+- The app saves exports to the user's Downloads folder (never overwriting: `name (2).csv`), and offers Open and Show in folder.
+- Optional weekly summary (setting, off by default): from 06:00, once a week, the service writes `summary-<date>.html` to `/var/lib/mediaorg/reports/` with library counts, drive use, open problems by kind and the problems found that week. It keeps the last 26. Whether one is due is read from the files on disk, so restarts don't cause extra summaries.
+- Settings → about shows the catalog size and **Back up catalog**, which downloads a consistent copy (`VACUUM INTO`) without the `secrets` table, so the Plex token never leaves the server.
 
 ### HTTP API (JSON, `Authorization: Bearer <token>`)
 
@@ -282,7 +286,8 @@ All calls send `X-Plex-Token`. Strictly read-only.
 | `GET /activity?limit=` | Recent activity. |
 | `POST /scan` | Start a full scan. |
 | `POST /drives/detect` | Re-run drive detection and return candidates. |
-| `GET /reports/{kind}?format=csv\|html` | Download a report. |
+| `GET /reports/{kind}?format=csv|html&problem_kind=` | Download a report (attachment). |
+| `GET /catalog/backup` | Download a copy of the catalog without secrets. ||html` | Download a report. |
 | `GET /settings` · `PUT /settings` | Settings screen (writes `settings.toml`). |
 | `GET /plex/status` | Plex sync state: last sync, error, item and file counts, unmapped files, library folders. Also in `GET /status` when Plex is on. |
 | `POST /plex/test` | Test an address and token (body optional; without one, the saved ones): server name, version, library folders. |
@@ -351,7 +356,11 @@ sudo packaging/install.sh            # add --lan if the app will run on another 
 4. Sets `fs.inotify.max_user_watches = 524288` in `/etc/sysctl.d/90-mediaorg.conf` and applies it.
 5. Grants read access on each drive root it finds (asking for confirmation first): `setfacl -R -m u:mediaorg:rX <root>` and `setfacl -d -m u:mediaorg:rX <root>`. Re-run it after adding a drive.
 6. Installs `mediaorgd` to `/usr/local/bin/` and the systemd unit, then `systemctl enable --now mediaorgd`. The unit runs with `ProtectSystem=strict` and only `/var/lib/mediaorg` writable, so systemd itself enforces that the service never writes to the drives.
-7. Installs `mediaorg` to `~/.local/bin/` and `media-organizer.desktop` to `~/.local/share/applications/` for the invoking user.
+7. Installs `mediaorg` to `~/.local/bin/`, `media-organizer.desktop` to `~/.local/share/applications/` and its icon to `~/.local/share/icons/hicolor/scalable/apps/` for the invoking user, and writes `~/.config/mediaorg/app.toml` (mode 600) with the local address and token if it doesn't exist, so the app on the server skips the first-launch prompt. The app sets its Wayland app ID to `media-organizer` to match the launcher.
+
+Options: `--lan` (listen on `0.0.0.0`; also switches an existing config), `--yes` (grant drive access without asking), `--no-app` (service only).
+
+Details of step 5: default ACLs go on every existing folder, not only the root, so files added later to existing folders stay readable. Parent folders the service can't pass through (such as `/run/media/<user>`) get `u:mediaorg:x`. NTFS and exFAT have no ACLs; the script warns and the drive must be mounted with options that let other users read it. On SELinux (Fedora default) the installed files are relabelled with `restorecon`; a service in `/usr/local/bin` runs as `unconfined_service_t`, so ACLs are all it needs to read the drives.
 
 Plex in Docker: the container must use `--network host` or publish `32400`, so the service can reach `http://localhost:32400`.
 
