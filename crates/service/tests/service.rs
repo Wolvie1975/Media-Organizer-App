@@ -453,7 +453,7 @@ async fn never_modifies_the_library() {
 }
 
 #[tokio::test]
-async fn settings_validation_and_not_yet_routes() {
+async fn settings_validation_and_unfinished_routes() {
     let f = fixture();
     let s = get(&f.app, "/settings").await;
     assert_eq!(s["drive"][0]["label"], "drive1");
@@ -480,10 +480,287 @@ async fn settings_validation_and_not_yet_routes() {
             .0,
         StatusCode::NOT_IMPLEMENTED
     );
-    assert_eq!(
-        call(&f.app, "POST", "/plex/test", Some(TOKEN), None)
+    // No token saved yet: the test fails cleanly.
+    let (status, body) = call(&f.app, "POST", "/plex/test", Some(TOKEN), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["ok"], false);
+    assert!(body["error"].as_str().unwrap().contains("token"), "{body}");
+}
+
+// ----- Plex (mocked with wiremock, container paths as in Docker) -----
+
+/// Make every file look old, so the Plex checks don't treat it as too new
+/// for Plex to have picked up.
+fn age_files(root: &Path) {
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 86_400);
+    for e in walkdir::WalkDir::new(root).into_iter().flatten() {
+        if e.file_type().is_file() {
+            std::fs::File::options()
+                .write(true)
+                .open(e.path())
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+    }
+}
+
+fn part(file: &str, size: i64) -> Value {
+    serde_json::json!({ "Part": [{ "file": file, "size": size }] })
+}
+
+async fn mock_plex() -> wiremock::MockServer {
+    use wiremock::matchers::{header, method, path, query_param};
+    use wiremock::{Mock, ResponseTemplate};
+    let server = wiremock::MockServer::start().await;
+    let json = |v: Value| ResponseTemplate::new(200).set_body_json(v);
+    Mock::given(method("GET"))
+        .and(path("/"))
+        .and(header("X-Plex-Token", "plex-secret"))
+        .respond_with(json(serde_json::json!({
+            "MediaContainer": { "friendlyName": "plexbox", "version": "1.41.0" }
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/library/sections"))
+        .respond_with(json(serde_json::json!({ "MediaContainer": { "Directory": [
+            { "key": "1", "type": "movie", "title": "Movies", "Location": [{ "path": "/data/movies" }] },
+            { "key": 2, "type": "show", "title": "TV Shows", "Location": [{ "path": "/data/tv" }] },
+            { "key": "3", "type": "artist", "title": "Music", "Location": [{ "path": "/data/music" }] }
+        ]}})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/library/sections/1/all"))
+        .and(query_param("type", "1"))
+        .respond_with(json(serde_json::json!({ "MediaContainer": { "totalSize": 3, "Metadata": [
+            { "ratingKey": "101", "type": "movie", "title": "Alien", "year": 1979,
+              "thumb": "/library/metadata/101/thumb/1", "viewCount": 2, "lastViewedAt": 1_700_000_000,
+              "Media": [part("/data/movies/Alien (1979)/Alien (1979).mkv", 5)] },
+            { "ratingKey": 102, "type": "movie", "title": "Dune", "year": 2021,
+              "Media": [part("/data/movies/Dune (2021)/Dune (2021).mkv", 6)] },
+            { "ratingKey": "103", "type": "movie", "title": "Gone", "year": 2000,
+              "Media": [part("/data/movies/Gone (2000)/Gone (2000).mkv", 9)] }
+        ]}})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/library/sections/2/all"))
+        .and(query_param("type", "4"))
+        .respond_with(json(serde_json::json!({ "MediaContainer": { "totalSize": 2, "Metadata": [
+            { "ratingKey": "201", "type": "episode", "title": "Pilot", "grandparentTitle": "Lost",
+              "grandparentThumb": "/library/metadata/200/thumb/1", "parentIndex": 1, "index": 1,
+              "viewCount": 1, "Media": [part("/data/tv/Lost/Season 1/Lost - S01E01.mkv", 7)] },
+            { "ratingKey": "203", "type": "episode", "title": "Tabula Rasa", "grandparentTitle": "Lost",
+              "parentIndex": 1, "index": 3,
+              "Media": [part("/data/tv/Lost/Season 1/Lost - S01E03.mkv", 7)] }
+        ]}})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/photo/:/transcode"))
+        .and(query_param("url", "/library/metadata/101/thumb/1"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("Content-Type", "image/jpeg")
+                .set_body_bytes(b"JPEGDATA".to_vec()),
+        )
+        .expect(1) // the second request is served from the cache
+        .mount(&server)
+        .await;
+    server
+}
+
+async fn get_raw(app: &Router, uri: &str) -> (StatusCode, Vec<u8>) {
+    let req = Request::builder()
+        .uri(uri)
+        .header("Authorization", format!("Bearer {TOKEN}"))
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    (
+        status,
+        res.into_body().collect().await.unwrap().to_bytes().to_vec(),
+    )
+}
+
+#[tokio::test]
+async fn plex_sync_suggests_mapping_and_reports_mismatches() {
+    let f = fixture();
+    age_files(&f.drive1);
+    age_files(&f.drive2);
+    let plex = mock_plex().await;
+    let mut s = f.state.settings();
+    s.plex.enabled = true;
+    s.plex.url = plex.uri();
+    f.state.set_settings(s);
+    scan::full_scan(f.state.clone()).await.unwrap();
+
+    // Token: write-only, then Test connection lists the container folders.
+    let (status, _) = call(
+        &f.app,
+        "PUT",
+        "/plex/token",
+        Some(TOKEN),
+        Some(serde_json::json!({ "token": "plex-secret" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(
+        !get(&f.app, "/settings")
             .await
-            .0,
-        StatusCode::NOT_IMPLEMENTED
+            .to_string()
+            .contains("plex-secret")
     );
+    let (_, t) = call(&f.app, "POST", "/plex/test", Some(TOKEN), None).await;
+    assert_eq!(t["ok"], true, "{t}");
+    assert_eq!(t["server_name"], "plexbox");
+    let containers: Vec<&str> = t["locations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["container"].as_str().unwrap())
+        .collect();
+    assert_eq!(containers, ["/data/movies", "/data/tv"]);
+    let (_, bad) = call(
+        &f.app,
+        "POST",
+        "/plex/test",
+        Some(TOKEN),
+        Some(serde_json::json!({ "token": "wrong" })),
+    )
+    .await;
+    assert_eq!(bad["ok"], false);
+
+    // Sync with no mapping: everything is unmapped, nothing is reported.
+    let (status, st) = call(&f.app, "POST", "/plex/sync", Some(TOKEN), None).await;
+    assert_eq!(status, StatusCode::OK, "{st}");
+    assert_eq!(st["error"], Value::Null, "{st}");
+    assert_eq!(
+        (st["items"].as_i64(), st["parts"].as_i64()),
+        (Some(5), Some(5))
+    );
+    assert_eq!(st["unmapped_parts"], 5);
+    let k = kinds(&get(&f.app, "/problems").await);
+    assert!(
+        !k.contains_key("plex_unmatched") && !k.contains_key("plex_missing"),
+        "{k:?}"
+    );
+
+    // The suggestion finds where Docker's folders are on the host.
+    let root = |p: &Path| {
+        p.to_string_lossy()
+            .trim_end_matches(['/', '\\'])
+            .to_string()
+    };
+    let movies_host = format!("{}/Movies", root(&f.drive1));
+    let tv_host = format!("{}/TV Shows", root(&f.drive2));
+    let sugg = get(&f.app, "/plex/path-map/suggest").await;
+    let pairs: Vec<(String, String)> = sugg
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| {
+            (
+                x["container"].as_str().unwrap().into(),
+                x["host"].as_str().unwrap().into(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        pairs,
+        [
+            ("/data/movies".to_string(), movies_host.clone()),
+            ("/data/tv".to_string(), tv_host.clone())
+        ],
+        "{sugg}"
+    );
+    assert_eq!(sugg[0]["matched"], 2);
+
+    // Use them: saving the settings re-maps the cached parts at once.
+    let mut settings = get(&f.app, "/settings").await;
+    settings["plex"]["path_map"] = serde_json::json!([
+        { "container": "/data/movies", "host": movies_host },
+        { "container": "/data/tv", "host": tv_host },
+    ]);
+    let (status, body) = call(&f.app, "PUT", "/settings", Some(TOKEN), Some(settings)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let st = get(&f.app, "/plex/status").await;
+    assert_eq!(st["unmapped_parts"], 0, "{st}");
+    assert_eq!(
+        st["locations"][0]["host"].as_str(),
+        Some(movies_host.as_str())
+    );
+
+    let problems = get(&f.app, "/problems").await;
+    let k = kinds(&problems);
+    // Not in Plex: Dune (1984), Heat and Untitled under drive1/Movies. Heat on
+    // drive2 and Lost S02E01 on drive1 are outside Plex's folders.
+    assert_eq!(k.get("plex_unmatched"), Some(&3), "{problems}");
+    assert_eq!(k.get("plex_missing"), Some(&1), "{problems}");
+    let details: Vec<&str> = problems["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["kind"].as_str().unwrap().starts_with("plex_"))
+        .map(|p| p["detail"].as_str().unwrap())
+        .collect();
+    assert!(
+        details.iter().any(|d| d.contains("Gone (2000).mkv")),
+        "{details:?}"
+    );
+    assert!(
+        details.iter().any(|d| d.contains("Dune (1984).mkv")),
+        "{details:?}"
+    );
+
+    // Title detail: watch info, in-Plex markers, poster.
+    let alien = get(&f.app, "/titles/m-alien-1979").await;
+    assert_eq!(alien["has_poster"], true);
+    assert_eq!(alien["plex"]["view_count"], 2);
+    assert_eq!(alien["plex"]["watched"], 1);
+    assert_eq!(alien["files"][0]["in_plex"], true);
+    let heat = get(&f.app, "/titles/m-heat-1995").await;
+    assert_eq!(heat["has_poster"], false);
+    // drive1 copy: inside Plex's movie folder, not listed. drive2 copy: outside
+    // every Plex folder, so unknown rather than "not in Plex".
+    let mut in_plex: Vec<(String, Option<bool>)> = heat["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| (x["drive"].as_str().unwrap().into(), x["in_plex"].as_bool()))
+        .collect();
+    in_plex.sort();
+    assert_eq!(
+        in_plex,
+        [
+            ("drive1".to_string(), Some(false)),
+            ("drive2".to_string(), None)
+        ]
+    );
+    let lost = get(&f.app, "/titles/s-lost").await;
+    assert_eq!(lost["plex"]["items"], 2);
+    assert_eq!(lost["plex"]["watched"], 1);
+
+    for _ in 0..2 {
+        let (status, bytes) = get_raw(&f.app, "/posters/m-alien-1979").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, b"JPEGDATA");
+    }
+    assert_eq!(
+        get_raw(&f.app, "/posters/m-heat-1995").await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert!(get(&f.app, "/status").await["plex"]["server_name"] == "plexbox");
+
+    // Turning Plex off clears its problems.
+    let mut settings = get(&f.app, "/settings").await;
+    settings["plex"]["enabled"] = false.into();
+    call(&f.app, "PUT", "/settings", Some(TOKEN), Some(settings)).await;
+    scan::full_scan(f.state.clone()).await.unwrap();
+    let k = kinds(&get(&f.app, "/problems").await);
+    assert!(!k.contains_key("plex_unmatched"), "{k:?}");
+    assert_eq!(get(&f.app, "/status").await["plex"], Value::Null);
 }

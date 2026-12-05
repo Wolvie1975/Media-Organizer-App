@@ -332,6 +332,13 @@ pub async fn full_scan(state: Shared) -> Result<()> {
     if let Err(e) = &result {
         state.log("error", &format!("full scan failed: {e:#}"));
     }
+    drop(_guard);
+    if result.is_ok() && state.settings().plex.enabled {
+        let st = state.clone();
+        tokio::spawn(async move {
+            let _ = crate::plex::sync(st).await;
+        });
+    }
     result
 }
 
@@ -599,7 +606,7 @@ pub fn refresh_problems(state: &AppState) -> Result<()> {
             &format!("{added} new, {removed} resolved, {} open", drafts.len()),
         );
     }
-    Ok(())
+    crate::plex::refresh_problems(state)
 }
 
 #[cfg(test)]

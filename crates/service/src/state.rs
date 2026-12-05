@@ -26,6 +26,9 @@ pub struct AppState {
     pub watching: AtomicBool,
     /// Signalled when the watcher must rebuild (settings or mounts changed).
     pub watch_restart: tokio::sync::Notify,
+    pub plex: crate::plex::PlexState,
+    /// Held while a Plex sync runs.
+    pub plex_sync_lock: tokio::sync::Mutex<()>,
 }
 
 impl AppState {
@@ -47,6 +50,8 @@ impl AppState {
             scanning: AtomicBool::new(false),
             watching: AtomicBool::new(false),
             watch_restart: tokio::sync::Notify::new(),
+            plex: Default::default(),
+            plex_sync_lock: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -68,6 +73,14 @@ impl AppState {
         if let Ok(mut guard) = self.settings.write() {
             *guard = s;
         }
+    }
+
+    /// Folder for cached posters (next to settings.toml).
+    pub fn poster_dir(&self) -> PathBuf {
+        self.settings_path
+            .parent()
+            .map(|p| p.join("posters"))
+            .unwrap_or_else(|| PathBuf::from("posters"))
     }
 
     pub fn rules(&self) -> ParseRules {

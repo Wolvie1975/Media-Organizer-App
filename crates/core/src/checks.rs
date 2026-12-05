@@ -460,3 +460,93 @@ fn check_orphan_subtitles(
         }
     }
 }
+
+/// Input for [`plex_checks`].
+pub struct PlexCheckInput<'a> {
+    pub files: &'a [FileRecord],
+    pub drives: &'a [Drive],
+    pub parts: &'a [crate::catalog::PlexPart],
+    /// Host folders of the Plex libraries (mapped section locations). Only
+    /// files under these can be "not in Plex".
+    pub host_locations: &'a [String],
+    /// Files modified after this (Unix seconds) are skipped: Plex may not
+    /// have scanned them yet.
+    pub newer_than: i64,
+    pub rules: &'a ParseRules,
+}
+
+/// `plex_unmatched` and `plex_missing`. Parts with no host path are not
+/// judged (the caller reports them once as a path-mapping warning).
+pub fn plex_checks(input: &PlexCheckInput<'_>) -> Vec<ProblemDraft> {
+    let drives: HashMap<i64, &Drive> = input.drives.iter().map(|d| (d.id, d)).collect();
+    let in_plex: BTreeSet<&str> = input
+        .parts
+        .iter()
+        .filter_map(|p| p.host_path.as_deref())
+        .collect();
+    let under = |path: &str, root: &str| {
+        let root = root.trim_end_matches('/');
+        path.len() > root.len() && path.starts_with(root) && path.as_bytes()[root.len()] == b'/'
+    };
+    let mut out = Vec::new();
+    let mut on_disk: BTreeSet<String> = BTreeSet::new();
+
+    for f in input.files {
+        let Some(d) = drives.get(&f.drive_id) else {
+            continue;
+        };
+        let abs = d.abs_path(&f.rel_path);
+        let video = is_video(f);
+        if video
+            && f.mtime <= input.newer_than
+            && !in_plex.contains(abs.as_str())
+            && input.host_locations.iter().any(|l| under(&abs, l))
+        {
+            let detail = format!("{}: {} is not in Plex", d.label, f.rel_path);
+            out.push(ProblemDraft::new(
+                ProblemKind::PlexUnmatched,
+                f.title_id.as_deref(),
+                &[file_ref(f)],
+                detail,
+                vec![f.id],
+            ));
+        }
+        on_disk.insert(abs);
+    }
+
+    for p in input.parts {
+        let Some(host) = p.host_path.as_deref() else {
+            continue;
+        };
+        if on_disk.contains(host) {
+            continue;
+        }
+        // Only judge files on a mounted drive we know: an unplugged drive's
+        // files are expected to be missing.
+        let Some(d) = input
+            .drives
+            .iter()
+            .filter(|d| under(host, &d.root))
+            .max_by_key(|d| d.root.len())
+        else {
+            continue;
+        };
+        if !d.mounted {
+            continue;
+        }
+        let rel = &host[d.root.trim_end_matches('/').len() + 1..];
+        let title_id = parser::parse_path(rel, input.rules).title_id;
+        let detail = format!("Plex lists {host}, but the file is not on {}", d.label);
+        out.push(ProblemDraft::new(
+            ProblemKind::PlexMissing,
+            title_id.as_deref(),
+            &[host.to_string()],
+            detail,
+            Vec::new(),
+        ));
+    }
+
+    let mut seen = BTreeSet::new();
+    out.retain(|p| seen.insert(p.fingerprint.clone()));
+    out
+}

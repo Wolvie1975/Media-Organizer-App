@@ -259,7 +259,9 @@ All calls send `X-Plex-Token`. Strictly read-only.
   3. The differing prefixes give a `container` → `host` pair. If at least 90% of the sample agree, show it in Settings for one-click confirmation.
 
   Once confirmed, `host_path` is filled for every part. Documented manual fallback: `docker inspect <container>` lists the volume mounts.
-- Posters: the service fetches `thumb` images once, resizes to 300 px wide, caches in `/var/lib/mediaorg/posters/`, and serves them to the app.
+- Posters: the service fetches each `thumb` once through Plex's `/photo/:/transcode` (resized to 300 px wide), caches it in `<data_dir>/posters/` (`/var/lib/mediaorg/posters/`), and serves it to the app. A new `thumb` in Plex gives a new cache file.
+- **When it syncs:** after every full scan, every 30 minutes, and on "Sync now". Changing the path mapping re-maps the cached parts at once, with no new sync. A failed sync keeps the last good data and shows the error in Settings.
+- `plex_unmatched` skips files modified less than an hour before the last sync (Plex may not have scanned them yet), and only covers files inside a mapped Plex library folder. The detail panel marks such files "not in Plex"; files outside every Plex folder are not marked.
 
 ### Reports
 
@@ -281,8 +283,12 @@ All calls send `X-Plex-Token`. Strictly read-only.
 | `POST /scan` | Start a full scan. |
 | `POST /drives/detect` | Re-run drive detection and return candidates. |
 | `GET /reports/{kind}?format=csv\|html` | Download a report. |
-| `GET /settings` · `PUT /settings` · `POST /plex/test` | Settings screen (writes `settings.toml`; the Plex token is write-only and never returned). |
-| `GET /plex/path-map/suggest` | Suggested container → host path mappings. |
+| `GET /settings` · `PUT /settings` | Settings screen (writes `settings.toml`). |
+| `GET /plex/status` | Plex sync state: last sync, error, item and file counts, unmapped files, library folders. Also in `GET /status` when Plex is on. |
+| `POST /plex/test` | Test an address and token (body optional; without one, the saved ones): server name, version, library folders. |
+| `PUT /plex/token` | Save the Plex token (empty clears it). Write-only: never returned. |
+| `POST /plex/sync` | Sync now; returns the Plex status after it. |
+| `GET /plex/path-map/suggest` | Suggested container → host path mappings (needs one sync). |
 
 ## 4. Desktop app (`mediaorg`)
 

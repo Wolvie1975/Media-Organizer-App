@@ -1,9 +1,11 @@
 //! Library: filters, title grid, paging and the detail panel with exact file
 //! locations.
 
-use iced::widget::{Space, button, column, container, grid, row, scrollable, text, text_input};
-use iced::{Alignment, Element, Fill};
-use mediaorg_api::{FileInfo, TitleDetail, TitleKind, TitleSummary};
+use iced::widget::{
+    Space, button, column, container, grid, image, row, scrollable, text, text_input,
+};
+use iced::{Alignment, ContentFit, Element, Fill};
+use mediaorg_api::{FileInfo, PlexInfo, TitleDetail, TitleKind, TitleSummary};
 
 use super::{badge, card, drive_badge, empty, heading};
 use crate::app::{App, LibFilter, Message, PER_PAGE};
@@ -49,7 +51,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             let tiles = p
                 .items
                 .iter()
-                .map(|t| tile(t, Some(t.title_id.as_str()) == selected));
+                .map(|t| tile(app, t, Some(t.title_id.as_str()) == selected));
             let pages = ((p.total + i64::from(PER_PAGE) - 1) / i64::from(PER_PAGE)).max(1) as u32;
             let pager = row![
                 button(text("‹ Previous").size(13))
@@ -88,11 +90,24 @@ pub fn view(app: &App) -> Element<'_, Message> {
     column![header, chips, content].spacing(12).into()
 }
 
-fn tile(t: &TitleSummary, selected: bool) -> Element<'_, Message> {
-    let poster = container(text(format::initials(&t.title)).size(40))
-        .center(Fill)
-        .height(Fill)
-        .style(style::fill(style::tile_color(&t.title_id)));
+/// The Plex poster, or a coloured tile with initials.
+fn poster<'a>(app: &'a App, title_id: &str, title: &str, size: f32) -> Element<'a, Message> {
+    match app.posters.get(title_id) {
+        Some(Some(h)) => image(h.clone())
+            .content_fit(ContentFit::Cover)
+            .width(Fill)
+            .height(Fill)
+            .into(),
+        _ => container(text(format::initials(title)).size(size))
+            .center(Fill)
+            .height(Fill)
+            .style(style::fill(style::tile_color(title_id)))
+            .into(),
+    }
+}
+
+fn tile<'a>(app: &'a App, t: &'a TitleSummary, selected: bool) -> Element<'a, Message> {
+    let poster = poster(app, &t.title_id, &t.title, 40.0);
     let sub = match t.kind {
         TitleKind::Movie => t
             .year
@@ -136,7 +151,7 @@ fn detail_panel<'a>(app: &'a App, d: &'a TitleDetail) -> Element<'a, Message> {
             )
         }
     };
-    let mut col = column![
+    let mut about = column![
         row![
             text(format!("{}{year}", s.title)).size(20).width(Fill),
             button(text("✕"))
@@ -152,7 +167,24 @@ fn detail_panel<'a>(app: &'a App, d: &'a TitleDetail) -> Element<'a, Message> {
         .size(13)
         .style(text::secondary),
     ]
-    .spacing(10);
+    .spacing(6)
+    .width(Fill);
+    if let Some(p) = &d.plex {
+        about = about.push(text(plex_line(s.kind, p)).size(13).style(text::secondary));
+    }
+    let header: Element<'a, Message> = if d.has_poster {
+        row![
+            container(poster(app, &s.title_id, &s.title, 24.0))
+                .width(84)
+                .height(126),
+            about
+        ]
+        .spacing(12)
+        .into()
+    } else {
+        about.into()
+    };
+    let mut col = column![header].spacing(10);
 
     for p in &d.problems {
         col = col.push(
@@ -266,6 +298,9 @@ fn file_row(f: &FileInfo, selected: bool) -> Element<'_, Message> {
     if !f.drive_mounted {
         details.push("drive offline".into());
     }
+    if f.in_plex == Some(false) {
+        details.push("not in Plex".into());
+    }
     let mut info = column![
         text(format!("{ep}{}", format::file_name(&f.rel_path))).size(13),
         text(format::parent(&f.abs_path).to_string())
@@ -294,4 +329,20 @@ fn file_row(f: &FileInfo, selected: bool) -> Element<'_, Message> {
         .style(style::row_button(selected))
         .on_press(Message::SelectFile(f.id))
         .into()
+}
+
+/// "Plex: watched · 3 plays · last 2024-05-01" or "Plex: 4 of 10 episodes watched · …".
+fn plex_line(kind: TitleKind, p: &PlexInfo) -> String {
+    let mut parts = vec![match kind {
+        TitleKind::Movie if p.watched > 0 => "Plex: watched".to_string(),
+        TitleKind::Movie => "Plex: not watched".to_string(),
+        TitleKind::Show => format!("Plex: {} of {} episodes watched", p.watched, p.items),
+    }];
+    if p.view_count > 1 || (kind == TitleKind::Show && p.view_count > 0) {
+        parts.push(format::count(p.view_count, "play"));
+    }
+    if let Some(t) = p.last_viewed_at {
+        parts.push(format!("last {}", format::mtime(t)));
+    }
+    parts.join(" · ")
 }

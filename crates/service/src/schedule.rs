@@ -8,6 +8,7 @@ use crate::scan;
 use crate::state::{Shared, blocking};
 
 const TICK: Duration = Duration::from_secs(30);
+const PLEX_SYNC_EVERY: Duration = Duration::from_secs(30 * 60);
 
 pub async fn run(state: Shared) {
     // The service scans at startup, so a scheduled time already past today
@@ -20,6 +21,8 @@ pub async fn run(state: Shared) {
         .filter(|&(h, m)| (start.hour(), start.minute()) >= (h, m))
         .map(|_| start.date_naive());
     let mut last_prune_day: Option<NaiveDate> = None;
+    // The startup scan triggers the first Plex sync.
+    let mut last_plex = std::time::Instant::now();
     let mut interval = tokio::time::interval(TICK);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -48,6 +51,16 @@ pub async fn run(state: Shared) {
             last_scan_day = Some(today);
             tracing::info!("scheduled full scan");
             spawn_scan(&state);
+        }
+
+        if last_plex.elapsed() >= PLEX_SYNC_EVERY {
+            last_plex = std::time::Instant::now();
+            if state.settings().plex.enabled {
+                let st = state.clone();
+                tokio::spawn(async move {
+                    let _ = crate::plex::sync(st).await;
+                });
+            }
         }
 
         if last_prune_day != Some(today) {

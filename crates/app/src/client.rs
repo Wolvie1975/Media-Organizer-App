@@ -4,8 +4,9 @@
 use std::time::Duration;
 
 use mediaorg_api::{
-    ActivityEntry, DriveCandidate, DriveInfo, ProblemKind, ProblemList, ScanStarted, Settings,
-    Status, TitleDetail, TitleKind, TitlePage,
+    ActivityEntry, DriveCandidate, DriveInfo, PathMapSuggestion, PlexStatus, PlexTestRequest,
+    PlexTestResult, PlexTokenRequest, ProblemKind, ProblemList, ScanStarted, Settings, Status,
+    TitleDetail, TitleKind, TitlePage,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -157,6 +158,59 @@ impl Client {
     pub async fn save_settings(self, s: Settings) -> Res<Settings> {
         self.send(self.http.put(format!("{}/settings", self.base)).json(&s))
             .await
+    }
+
+    pub async fn plex_status(self) -> Res<PlexStatus> {
+        self.get("/plex/status").await
+    }
+
+    pub async fn plex_test(self, req: PlexTestRequest) -> Res<PlexTestResult> {
+        self.send(
+            self.http
+                .post(format!("{}/plex/test", self.base))
+                .json(&req),
+        )
+        .await
+    }
+
+    pub async fn plex_token(self, token: String) -> Res<()> {
+        self.send::<serde_json::Value>(
+            self.http
+                .put(format!("{}/plex/token", self.base))
+                .json(&PlexTokenRequest { token }),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    pub async fn plex_sync(self) -> Res<PlexStatus> {
+        // A sync reads every library, so give it longer than other calls.
+        self.send(
+            self.http
+                .post(format!("{}/plex/sync", self.base))
+                .timeout(Duration::from_secs(600)),
+        )
+        .await
+    }
+
+    pub async fn plex_suggest(self) -> Res<Vec<PathMapSuggestion>> {
+        self.get("/plex/path-map/suggest").await
+    }
+
+    /// Poster JPEG; `None` when the title has none.
+    pub async fn poster(self, title_id: String) -> Res<Option<Vec<u8>>> {
+        let res = self
+            .http
+            .get(format!("{}/posters/{}", self.base, encode(&title_id)))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .map_err(describe)?;
+        match res.status().as_u16() {
+            200 => Ok(Some(res.bytes().await.map_err(describe)?.to_vec())),
+            404 => Ok(None),
+            code => Err(format!("poster: the service answered {code}")),
+        }
     }
 }
 

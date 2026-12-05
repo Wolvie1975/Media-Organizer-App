@@ -5,7 +5,7 @@ use iced::widget::{
     Space, button, checkbox, column, pick_list, row, scrollable, text, text_input, toggler,
 };
 use iced::{Alignment, Element, Fill};
-use mediaorg_api::DriveRole;
+use mediaorg_api::{DriveRole, Settings};
 
 use super::{badge, card, empty, heading, section};
 use crate::app::{App, Edit, Message};
@@ -227,27 +227,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .width(Fill),
     );
 
-    // Plex.
-    col = col.push(
-        card(
-            column![
-                section("Plex"),
-                field(
-                    "Use Plex",
-                    toggler(draft.plex.enabled).on_toggle(|b| Message::Edit(Edit::PlexEnabled(b)))
-                ),
-                field(
-                    "Address",
-                    text_input("http://localhost:32400", &draft.plex.url)
-                        .on_input(|v| Message::Edit(Edit::PlexUrl(v)))
-                        .padding(6)
-                ),
-                hint("Token, Test connection and Docker path mappings arrive in phase 4."),
-            ]
-            .spacing(10),
-        )
-        .width(Fill),
-    );
+    col = col.push(card(plex_section(app, draft)).width(Fill));
 
     // Open folder mapping.
     let mut maps = column![
@@ -349,6 +329,191 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
     column![heading("Settings"), scrollable(col).height(Fill), bar]
         .spacing(12)
+        .into()
+}
+
+fn plex_section<'a>(app: &'a App, draft: &'a Settings) -> Element<'a, Message> {
+    let p = &app.settings.plex;
+    let idle = p.busy.is_none();
+    let st = p.status.as_ref();
+    let token_set = st.is_some_and(|s| s.token_set);
+
+    let mut col = column![
+        section("Plex"),
+        field(
+            "Use Plex",
+            toggler(draft.plex.enabled).on_toggle(|b| Message::Edit(Edit::PlexEnabled(b)))
+        ),
+        field(
+            "Address",
+            text_input("http://localhost:32400", &draft.plex.url)
+                .on_input(|v| Message::Edit(Edit::PlexUrl(v)))
+                .padding(6)
+        ),
+        field(
+            "Token",
+            row![
+                text_input(
+                    if token_set {
+                        "saved on the server (type to replace)"
+                    } else {
+                        "X-Plex-Token"
+                    },
+                    &p.token
+                )
+                .on_input(Message::PlexTokenChanged)
+                .secure(true)
+                .padding(6),
+                button(text("Save token").size(12))
+                    .style(button::secondary)
+                    .on_press_maybe((idle && !p.token.trim().is_empty()).then_some(Message::SavePlexToken)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+        ),
+        hint("Find the token in Plex Web: open any item, ⋯ → Get Info → View XML; it is the X-Plex-Token in the address. It is stored on the server only."),
+        row![
+            button(text("Test connection").size(13))
+                .style(button::secondary)
+                .on_press_maybe(idle.then_some(Message::TestPlex)),
+            button(text("Sync now").size(13))
+                .style(button::secondary)
+                .on_press_maybe(
+                    (idle && token_set && app.settings.loaded.as_ref().is_some_and(|s| s.plex.enabled))
+                        .then_some(Message::SyncPlex)
+                ),
+            text(p.busy.unwrap_or("")).size(13),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+    ]
+    .spacing(10);
+
+    if let Some(t) = &p.test {
+        if t.ok {
+            col = col.push(
+                text(format!(
+                    "Connected to {}{}",
+                    t.server_name.as_deref().unwrap_or("Plex"),
+                    t.version
+                        .as_deref()
+                        .map(|v| format!(" (version {v})"))
+                        .unwrap_or_default()
+                ))
+                .size(13),
+            );
+            for l in &t.locations {
+                col = col.push(hint_owned(format!(
+                    "{} ({}): {} → {}",
+                    l.section,
+                    l.kind,
+                    l.container,
+                    l.host.as_deref().unwrap_or("no host folder yet")
+                )));
+            }
+        } else {
+            col = col.push(badge_line(
+                t.error.as_deref().unwrap_or("connection failed"),
+            ));
+        }
+    }
+
+    // Status of the last sync.
+    if let Some(s) = st.filter(|s| s.enabled) {
+        let last = match (&s.last_sync, s.syncing) {
+            (_, true) => "syncing now".to_string(),
+            (Some(t), _) => format!(
+                "last sync {} · {} · {}",
+                format::ago(t),
+                format::count(s.items, "item"),
+                format::count(s.parts, "file")
+            ),
+            (None, _) => "not synced yet".into(),
+        };
+        col = col.push(field("Status", text(last).size(13)));
+        if let Some(e) = &s.error {
+            col = col.push(badge_line(e));
+        }
+        if s.unmapped_parts > 0 {
+            col = col.push(badge_line(&format!(
+                "{} Plex files have no host path: set up the path mappings below (Suggest finds them).",
+                s.unmapped_parts
+            )));
+        }
+    }
+
+    // Path mappings (Plex in Docker sees container paths).
+    col = col.push(text("Path mappings").size(14));
+    col = col.push(hint("Plex runs in Docker, so it reports container folders such as /data/movies. Map each to the folder on the server."));
+    for (i, m) in draft.plex.path_map.iter().enumerate() {
+        col = col.push(
+            row![
+                text_input("/data/movies", &m.container)
+                    .on_input(move |v| Message::Edit(Edit::PathMapContainer(i, v)))
+                    .padding(6),
+                text("→"),
+                text_input("/mnt/media1/Movies", &m.host)
+                    .on_input(move |v| Message::Edit(Edit::PathMapHost(i, v)))
+                    .padding(6),
+                button(text("Remove").size(12))
+                    .style(button::text)
+                    .on_press(Message::Edit(Edit::RemovePathMap(i))),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+    }
+    col = col.push(
+        row![
+            button(text("Add mapping").size(12))
+                .style(button::secondary)
+                .on_press(Message::Edit(Edit::AddPathMap)),
+            button(text("Suggest").size(12))
+                .style(button::secondary)
+                .on_press_maybe(idle.then_some(Message::SuggestPathMaps)),
+        ]
+        .spacing(8),
+    );
+    for (i, s) in p.suggestions.iter().flatten().enumerate() {
+        let mut r = row![
+            text(format!(
+                "{} → {}  ({} of {} sampled files agree)",
+                s.container, s.host, s.matched, s.sampled
+            ))
+            .size(13)
+            .width(Fill)
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        let in_draft = draft
+            .plex
+            .path_map
+            .iter()
+            .any(|m| m.container.trim_end_matches('/') == s.container && m.host == s.host);
+        r = r.push(if in_draft {
+            Element::from(text("in use").size(12).style(text::secondary))
+        } else {
+            button(text("Use").size(12))
+                .on_press(Message::UseSuggestion(i))
+                .into()
+        });
+        col = col.push(r);
+    }
+    if let Some(n) = &p.note {
+        col = col.push(text(n).size(13));
+    }
+    col.into()
+}
+
+fn hint_owned<'a>(s: String) -> Element<'a, Message> {
+    text(s).size(12).style(text::secondary).into()
+}
+
+/// A warning line in the problem amber.
+fn badge_line<'a>(s: &str) -> Element<'a, Message> {
+    text(s.to_string())
+        .size(13)
+        .color(super::color(0xe0a43a))
         .into()
 }
 

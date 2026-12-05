@@ -1,12 +1,15 @@
 //! Application state, messages and update logic. Views live in `ui/`.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
+use iced::widget::image;
 use iced::{Subscription, Task, Theme};
-use mediaorg_api::settings::{DriveSetting, FolderMap};
+use mediaorg_api::settings::{DriveSetting, FolderMap, PathMap};
 use mediaorg_api::{
-    ActivityEntry, DriveCandidate, DriveInfo, DriveRole, ProblemKind, ProblemList, Settings,
-    Status, TitleDetail, TitleKind, TitlePage,
+    ActivityEntry, DriveCandidate, DriveInfo, DriveRole, PathMapSuggestion, PlexStatus,
+    PlexTestRequest, PlexTestResult, ProblemKind, ProblemList, Settings, Status, TitleDetail,
+    TitleKind, TitlePage,
 };
 
 use crate::client::{Client, Res, TitlesQuery};
@@ -129,6 +132,21 @@ pub struct SettingsScreen {
     /// Connection fields (app side).
     pub server: String,
     pub token: String,
+    pub plex: PlexUi,
+}
+
+/// The Plex part of the Settings screen (token and actions go straight to
+/// the service, not through the settings draft).
+#[derive(Debug, Default)]
+pub struct PlexUi {
+    pub status: Option<PlexStatus>,
+    /// New token being typed; never filled from the service.
+    pub token: String,
+    pub test: Option<PlexTestResult>,
+    pub suggestions: Option<Vec<PathMapSuggestion>>,
+    /// "Testing…", "Syncing…" and so on while an action runs.
+    pub busy: Option<&'static str>,
+    pub note: Option<String>,
 }
 
 impl SettingsScreen {
@@ -170,6 +188,8 @@ pub struct App {
     pub library: Library,
     pub problems_ui: Problems,
     pub settings: SettingsScreen,
+    /// Posters by title id: `None` while loading or when there is none.
+    pub posters: HashMap<String, Option<image::Handle>>,
 }
 
 #[derive(Debug, Clone)]
@@ -222,6 +242,19 @@ pub enum Message {
     Detected(Res<Vec<DriveCandidate>>),
     AddCandidate(usize),
     SetTheme(ThemeChoice),
+    // posters and Plex
+    PosterLoaded(String, Res<Option<image::Handle>>),
+    PlexStatusLoaded(Res<PlexStatus>),
+    PlexTokenChanged(String),
+    SavePlexToken,
+    PlexTokenSaved(Res<()>),
+    TestPlex,
+    PlexTested(Res<PlexTestResult>),
+    SyncPlex,
+    PlexSynced(Res<PlexStatus>),
+    SuggestPathMaps,
+    PathMapsSuggested(Res<Vec<PathMapSuggestion>>),
+    UseSuggestion(usize),
 }
 
 /// Edits to the settings draft.
@@ -242,6 +275,10 @@ pub enum Edit {
     KeepDays(String),
     PlexEnabled(bool),
     PlexUrl(String),
+    PathMapContainer(usize, String),
+    PathMapHost(usize, String),
+    AddPathMap,
+    RemovePathMap(usize),
     WeeklySummary(bool),
     MapServer(usize, String),
     MapClient(usize, String),
@@ -277,6 +314,7 @@ impl App {
                 ..Default::default()
             },
             problems_ui: Problems::default(),
+            posters: HashMap::new(),
         };
         // Development aid: open a given screen (and title) at launch, e.g.
         // MEDIAORG_START=library:m-alien-1979
@@ -405,8 +443,35 @@ impl App {
                 Message::ActivityLoaded,
             )),
             Screen::Settings => {
-                tasks.push(Task::perform(c.clone().drives(), Message::DrivesLoaded))
+                tasks.push(Task::perform(c.clone().drives(), Message::DrivesLoaded));
+                tasks.push(Task::perform(
+                    c.clone().plex_status(),
+                    Message::PlexStatusLoaded,
+                ));
             }
+        }
+        Task::batch(tasks)
+    }
+
+    fn plex_on(&self) -> bool {
+        self.status.as_ref().is_some_and(|s| s.plex.is_some())
+    }
+
+    /// Request posters not asked for yet (Plex on only).
+    fn load_posters<'a>(&mut self, ids: impl IntoIterator<Item = &'a String>) -> Task<Message> {
+        let Some(c) = self.client().filter(|_| self.plex_on()) else {
+            return Task::none();
+        };
+        let mut tasks = Vec::new();
+        for id in ids {
+            if self.posters.contains_key(id) {
+                continue;
+            }
+            self.posters.insert(id.clone(), None);
+            let key = id.clone();
+            tasks.push(Task::perform(c.clone().poster(id.clone()), move |r| {
+                Message::PosterLoaded(key, r.map(|b| b.map(image::Handle::from_bytes)))
+            }));
         }
         Task::batch(tasks)
     }
@@ -474,6 +539,14 @@ impl App {
             Message::StatusLoaded(r) => {
                 match r {
                     Ok(s) => {
+                        let synced = |st: Option<&Status>| {
+                            st.and_then(|x| x.plex.as_ref())
+                                .and_then(|p| p.last_sync.clone())
+                        };
+                        if synced(self.status.as_ref()) != synced(Some(&s)) {
+                            // A Plex sync finished: posters that were missing may exist now.
+                            self.posters.retain(|_, p| p.is_some());
+                        }
                         self.status = Some(s);
                         if self
                             .error
@@ -488,7 +561,14 @@ impl App {
                         self.fail(e);
                     }
                 }
-                Task::none()
+                // The title list may have arrived before the status said Plex is on.
+                let ids: Vec<String> = self
+                    .library
+                    .result
+                    .iter()
+                    .flat_map(|p| p.items.iter().map(|t| t.title_id.clone()))
+                    .collect();
+                self.load_posters(&ids)
             }
             Message::DrivesLoaded(r) => {
                 match r {
@@ -568,7 +648,12 @@ impl App {
                 if seq == self.library.seq {
                     self.library.loading = false;
                     match r {
-                        Ok(p) => self.library.result = Some(p),
+                        Ok(p) => {
+                            let ids: Vec<String> =
+                                p.items.iter().map(|t| t.title_id.clone()).collect();
+                            self.library.result = Some(p);
+                            return self.load_posters(&ids);
+                        }
                         Err(e) => self.fail(e),
                     }
                 }
@@ -603,7 +688,13 @@ impl App {
                     }
                     Err(e) => self.fail(e),
                 }
-                Task::none()
+                match &self.library.detail {
+                    Some(d) if d.has_poster => {
+                        let id = d.summary.title_id.clone();
+                        self.load_posters([&id])
+                    }
+                    _ => Task::none(),
+                }
             }
             Message::CloseDetail => {
                 self.library.detail = None;
@@ -775,6 +866,131 @@ impl App {
                 }
                 Task::none()
             }
+
+            // ----- posters and Plex -----
+            Message::PosterLoaded(id, r) => {
+                // A failed poster is shown as initials; no error banner.
+                self.posters.insert(id, r.ok().flatten());
+                Task::none()
+            }
+            Message::PlexStatusLoaded(r) => {
+                if let Ok(s) = r {
+                    self.settings.plex.status = Some(s);
+                }
+                Task::none()
+            }
+            Message::PlexTokenChanged(t) => {
+                self.settings.plex.token = t;
+                Task::none()
+            }
+            Message::SavePlexToken => {
+                let Some(c) = self.client() else {
+                    return Task::none();
+                };
+                self.settings.plex.busy = Some("Saving token…");
+                let token = self.settings.plex.token.trim().to_string();
+                Task::perform(c.plex_token(token), Message::PlexTokenSaved)
+            }
+            Message::PlexTokenSaved(r) => {
+                let p = &mut self.settings.plex;
+                p.busy = None;
+                p.note = Some(match r {
+                    Ok(()) if p.token.trim().is_empty() => "Plex token cleared.".into(),
+                    Ok(()) => "Plex token saved on the server.".into(),
+                    Err(e) => format!("Token not saved: {e}"),
+                });
+                p.token.clear();
+                match self.client() {
+                    Some(c) => Task::perform(c.plex_status(), Message::PlexStatusLoaded),
+                    None => Task::none(),
+                }
+            }
+            Message::TestPlex => {
+                let Some(c) = self.client() else {
+                    return Task::none();
+                };
+                let p = &mut self.settings.plex;
+                p.busy = Some("Testing…");
+                p.note = None;
+                let req = PlexTestRequest {
+                    url: self.settings.draft.as_ref().map(|d| d.plex.url.clone()),
+                    token: Some(p.token.trim().to_string()).filter(|t| !t.is_empty()),
+                };
+                Task::perform(c.plex_test(req), Message::PlexTested)
+            }
+            Message::PlexTested(r) => {
+                let p = &mut self.settings.plex;
+                p.busy = None;
+                match r {
+                    Ok(t) => p.test = Some(t),
+                    Err(e) => p.note = Some(e),
+                }
+                Task::none()
+            }
+            Message::SyncPlex => {
+                let Some(c) = self.client() else {
+                    return Task::none();
+                };
+                self.settings.plex.busy = Some("Syncing…");
+                self.settings.plex.note = None;
+                Task::perform(c.plex_sync(), Message::PlexSynced)
+            }
+            Message::PlexSynced(r) => {
+                let p = &mut self.settings.plex;
+                p.busy = None;
+                match r {
+                    Ok(s) => {
+                        p.note = Some(match &s.error {
+                            Some(e) => format!("Sync failed: {e}"),
+                            None => format!("Synced {} items and {} files.", s.items, s.parts),
+                        });
+                        p.status = Some(s);
+                        // Posters may have appeared; ask again.
+                        self.posters.retain(|_, p| p.is_some());
+                    }
+                    Err(e) => p.note = Some(format!("Sync failed: {e}")),
+                }
+                self.refresh()
+            }
+            Message::SuggestPathMaps => {
+                let Some(c) = self.client() else {
+                    return Task::none();
+                };
+                self.settings.plex.busy = Some("Looking…");
+                Task::perform(c.plex_suggest(), Message::PathMapsSuggested)
+            }
+            Message::PathMapsSuggested(r) => {
+                let p = &mut self.settings.plex;
+                p.busy = None;
+                match r {
+                    Ok(s) => {
+                        if s.is_empty() {
+                            p.note = Some(
+                                "No suggestion: sync with Plex first, and make sure the drives have been scanned."
+                                    .into(),
+                            );
+                        }
+                        p.suggestions = Some(s);
+                    }
+                    Err(e) => p.note = Some(e),
+                }
+                Task::none()
+            }
+            Message::UseSuggestion(i) => {
+                let sugg = self
+                    .settings
+                    .plex
+                    .suggestions
+                    .as_ref()
+                    .and_then(|s| s.get(i))
+                    .cloned();
+                if let (Some(s), Some(d)) = (sugg, self.settings.draft.as_mut()) {
+                    use_suggestion(&mut d.plex.path_map, &s);
+                    self.settings.note =
+                        Some("Mapping added. Save service settings to apply it.".into());
+                }
+                Task::none()
+            }
         }
     }
 
@@ -829,6 +1045,23 @@ impl App {
             Edit::WatchLive(b) => d.scan.watch_live = b,
             Edit::PlexEnabled(b) => d.plex.enabled = b,
             Edit::PlexUrl(s) => d.plex.url = s,
+            Edit::PathMapContainer(i, s) => {
+                if let Some(m) = d.plex.path_map.get_mut(i) {
+                    m.container = s;
+                }
+            }
+            Edit::PathMapHost(i, s) => {
+                if let Some(m) = d.plex.path_map.get_mut(i) {
+                    m.host = s;
+                }
+            }
+            Edit::AddPathMap => d.plex.path_map.push(PathMap {
+                container: String::new(),
+                host: String::new(),
+            }),
+            Edit::RemovePathMap(i) if i < d.plex.path_map.len() => {
+                d.plex.path_map.remove(i);
+            }
             Edit::WeeklySummary(b) => d.reports.weekly_summary = b,
             Edit::MapServer(i, s) => {
                 if let Some(m) = d.open_folder.map.get_mut(i) {
@@ -867,6 +1100,18 @@ impl App {
                 let rest = &folder[m.server.len()..];
                 format!("{}{}", m.client.trim_end_matches('/'), rest)
             })
+    }
+}
+
+/// Add a suggested mapping, replacing one for the same container folder.
+fn use_suggestion(maps: &mut Vec<PathMap>, s: &PathMapSuggestion) {
+    let same = |m: &PathMap| m.container.trim_end_matches('/') == s.container;
+    match maps.iter_mut().find(|m| same(m)) {
+        Some(m) => m.host = s.host.clone(),
+        None => maps.push(PathMap {
+            container: s.container.clone(),
+            host: s.host.clone(),
+        }),
     }
 }
 
@@ -913,11 +1158,41 @@ mod tests {
                 ..Default::default()
             },
             problems_ui: Problems::default(),
+            posters: HashMap::new(),
         }
     }
 
     fn loaded(a: &mut App, s: Settings) {
         let _ = a.update(Message::SettingsLoaded(Ok(s)));
+    }
+
+    #[test]
+    fn suggestion_adds_or_replaces_a_mapping() {
+        let mut a = app("http://localhost:8740");
+        let mut s = Settings::default();
+        s.plex.path_map.push(PathMap {
+            container: "/data/movies/".into(),
+            host: "/mnt/old".into(),
+        });
+        loaded(&mut a, s);
+        let sugg = |c: &str, h: &str| PathMapSuggestion {
+            container: c.into(),
+            host: h.into(),
+            matched: 9,
+            sampled: 10,
+            already_set: false,
+        };
+        a.settings.plex.suggestions = Some(vec![
+            sugg("/data/movies", "/mnt/media1/Movies"),
+            sugg("/data/tv", "/mnt/media2/TV Shows"),
+        ]);
+        let _ = a.update(Message::UseSuggestion(0));
+        let _ = a.update(Message::UseSuggestion(1));
+        let maps = &a.settings.draft.as_ref().unwrap().plex.path_map;
+        assert_eq!(maps.len(), 2);
+        assert_eq!(maps[0].host, "/mnt/media1/Movies");
+        assert_eq!(maps[1].container, "/data/tv");
+        assert!(a.settings.dirty());
     }
 
     #[test]

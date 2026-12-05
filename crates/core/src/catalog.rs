@@ -11,7 +11,9 @@ use crate::model::{Drive, DriveRole, FileKind, FileRecord, NewFile};
 use crate::{Error, Result};
 
 mod library;
+mod plex;
 pub use library::{DriveUsage, Problem, ShowUsage, TitleFilter, TitleKind, TitleRow};
+pub use plex::{PlexItem, PlexPart, PlexWatch};
 
 const MIGRATIONS: &[&str] = &[
     // 1: initial schema

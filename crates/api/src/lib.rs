@@ -22,6 +22,9 @@ pub struct Status {
     pub movie_count: i64,
     pub show_count: i64,
     pub problem_count: i64,
+    /// Present when Plex is enabled.
+    #[serde(default)]
+    pub plex: Option<PlexStatus>,
 }
 
 /// One block of the drive space map.
@@ -109,6 +112,9 @@ pub struct FileInfo {
     pub episode_end: Option<i32>,
     /// Subtitle files paired with this video (same folder and base name).
     pub subtitles: Vec<String>,
+    /// Whether Plex lists this file; `None` when Plex is off or not synced.
+    #[serde(default)]
+    pub in_plex: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,6 +134,11 @@ pub struct TitleDetail {
     pub orphan_subtitles: Vec<FileInfo>,
     pub seasons: Vec<SeasonInfo>,
     pub problems: Vec<ProblemInfo>,
+    #[serde(default)]
+    pub plex: Option<PlexInfo>,
+    /// A poster is available at `GET /posters/{title_id}`.
+    #[serde(default)]
+    pub has_poster: bool,
 }
 
 /// `GET /problems`
@@ -201,4 +212,77 @@ pub struct DriveCandidate {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApiError {
     pub error: String,
+}
+
+// ----- Plex -----
+
+/// A Plex library folder and where it is on the host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlexLocation {
+    pub section: String,
+    /// `movie` or `show`.
+    pub kind: String,
+    /// As Plex sees it (container path when Plex runs in Docker).
+    pub container: String,
+    /// Mapped host path; `None` if no mapping applies.
+    pub host: Option<String>,
+}
+
+/// `GET /plex/status`, and `Status.plex`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PlexStatus {
+    pub enabled: bool,
+    pub token_set: bool,
+    pub syncing: bool,
+    pub last_sync: Option<String>,
+    pub error: Option<String>,
+    pub server_name: Option<String>,
+    pub items: i64,
+    pub parts: i64,
+    /// Parts whose path no mapping covers: set up path mapping.
+    pub unmapped_parts: i64,
+    pub locations: Vec<PlexLocation>,
+}
+
+/// `POST /plex/test` body: test these, or the saved address and token.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlexTestRequest {
+    pub url: Option<String>,
+    pub token: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlexTestResult {
+    pub ok: bool,
+    pub server_name: Option<String>,
+    pub version: Option<String>,
+    pub locations: Vec<PlexLocation>,
+    pub error: Option<String>,
+}
+
+/// `PUT /plex/token` body. An empty token clears it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlexTokenRequest {
+    pub token: String,
+}
+
+/// `GET /plex/path-map/suggest`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PathMapSuggestion {
+    pub container: String,
+    pub host: String,
+    /// Sampled files that agree with this mapping.
+    pub matched: u32,
+    pub sampled: u32,
+    pub already_set: bool,
+}
+
+/// Plex watch info for a title.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlexInfo {
+    /// Plex items (1 for a movie, episodes for a show) matched to files.
+    pub items: i64,
+    pub watched: i64,
+    pub view_count: i64,
+    pub last_viewed_at: Option<i64>,
 }

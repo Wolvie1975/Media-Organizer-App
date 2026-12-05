@@ -143,6 +143,22 @@ pub fn inspect(root: &Path, lib: &LibrarySettings) -> Inspection {
     found
 }
 
+/// True if a Plex path mapping points into this mount (Plex sees container
+/// paths, so only the mapped host folders say where its libraries are).
+fn holds_plex_folder(mount_point: &str, settings: &Settings) -> bool {
+    if !settings.plex.enabled {
+        return false;
+    }
+    let mp = mount_point.trim_end_matches('/');
+    if mp.is_empty() {
+        return false; // the root filesystem holds everything
+    }
+    settings.plex.path_map.iter().any(|m| {
+        let host = m.host.trim_end_matches('/');
+        host == mp || host.starts_with(&format!("{mp}/"))
+    })
+}
+
 /// Detect media drives among `mounts`. `uuid_of` resolves a device to its
 /// filesystem UUID (injected for tests).
 pub fn detect(
@@ -153,7 +169,7 @@ pub fn detect(
     let mut out = Vec::new();
     for m in candidate_mounts(mounts) {
         let found = inspect(Path::new(&m.mount_point), &settings.library);
-        if !found.looks_like_media() {
+        if !found.looks_like_media() && !holds_plex_folder(&m.mount_point, settings) {
             continue;
         }
         let uuid = uuid_of(&m.source);

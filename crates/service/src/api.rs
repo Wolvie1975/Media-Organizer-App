@@ -3,14 +3,16 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use axum::body::Bytes;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use mediaorg_api::{
-    ActivityEntry, ActivityQuery, ApiError, DriveCandidate, DriveInfo, FileInfo, ProblemCount,
+    ActivityEntry, ActivityQuery, ApiError, DriveCandidate, DriveInfo, FileInfo, PathMapSuggestion,
+    PlexInfo, PlexStatus, PlexTestRequest, PlexTestResult, PlexTokenRequest, ProblemCount,
     ProblemInfo, ProblemList, ProblemQuery, ScanStarted, SeasonInfo, Settings, SpaceBlock, Status,
     TitleDetail, TitleKind, TitlePage, TitleQuery, TitleRow, TitleSummary,
 };
@@ -19,7 +21,7 @@ use mediaorg_core::parser::{self, ParseRules, SUBTITLE_EXTS, parse_path};
 use mediaorg_core::{Drive, FileKind, FileRecord, normalize};
 
 use crate::state::{Shared, blocking};
-use crate::{config, detect, platform, scan, schedule};
+use crate::{config, detect, platform, plex, scan, schedule};
 
 /// Shows using at least this share of a drive get their own block in the map.
 const LARGE_SHOW_PERCENT: i64 = 1;
@@ -33,15 +35,18 @@ pub fn router(state: Shared) -> Router {
         .route("/drives/detect", post(detect_drives))
         .route("/titles", get(titles))
         .route("/titles/{title_id}", get(title_detail))
-        .route("/posters/{title_id}", get(not_yet))
+        .route("/posters/{title_id}", get(poster))
         .route("/problems", get(problems))
         .route("/problems/{id}/dismiss", post(dismiss))
         .route("/activity", get(activity))
         .route("/scan", post(start_scan))
         .route("/reports/{kind}", get(not_yet))
         .route("/settings", get(get_settings).put(put_settings))
-        .route("/plex/test", post(not_yet))
-        .route("/plex/path-map/suggest", get(not_yet))
+        .route("/plex/status", get(plex_status))
+        .route("/plex/test", post(plex_test))
+        .route("/plex/token", put(plex_token))
+        .route("/plex/sync", post(plex_sync))
+        .route("/plex/path-map/suggest", get(plex_suggest))
         .layer(middleware::from_fn_with_state(state.clone(), auth))
         .with_state(state)
 }
@@ -91,7 +96,7 @@ async fn auth(State(state): State<Shared>, req: Request, next: Next) -> Response
 async fn not_yet() -> Error {
     Error(
         StatusCode::NOT_IMPLEMENTED,
-        "not available yet (Plex arrives in phase 4, reports in phase 5)".into(),
+        "not available yet (reports arrive in phase 5)".into(),
     )
 }
 
@@ -110,6 +115,12 @@ async fn status(State(state): State<Shared>) -> ApiResult<Status> {
         })
     })
     .await?;
+    let st = state.clone();
+    let plex = if state.settings().plex.enabled {
+        Some(blocking(move || plex::status(&st)).await?)
+    } else {
+        None
+    };
     Ok(Json(Status {
         version: env!("CARGO_PKG_VERSION").into(),
         uptime_secs: state.started.elapsed().as_secs(),
@@ -120,6 +131,7 @@ async fn status(State(state): State<Shared>) -> ApiResult<Status> {
         movie_count: movies,
         show_count: shows,
         problem_count: problems.iter().map(|(_, n)| n).sum(),
+        plex,
     }))
 }
 
@@ -300,16 +312,30 @@ fn stem(name: &str) -> &str {
     name.rsplit_once('.').map_or(name, |(s, _)| s)
 }
 
-fn file_info(f: &FileRecord, drive: Option<&Drive>, rules: &ParseRules) -> FileInfo {
+fn file_info(
+    f: &FileRecord,
+    drive: Option<&Drive>,
+    rules: &ParseRules,
+    plex_folders: Option<&[String]>,
+) -> FileInfo {
+    let abs_path = drive
+        .map(|d| d.abs_path(&f.rel_path))
+        .unwrap_or_else(|| f.rel_path.clone());
+    // "Not in Plex" only inside a Plex library folder; elsewhere unknown.
+    let in_plex = plex_folders.and_then(|folders| {
+        if f.plex_rating_key.is_some() {
+            Some(true)
+        } else {
+            plex::is_under_any(&abs_path, folders).then_some(false)
+        }
+    });
     FileInfo {
         id: f.id,
         kind: f.kind,
         drive: drive.map(|d| d.label.clone()).unwrap_or_default(),
         drive_mounted: drive.is_some_and(|d| d.mounted),
         rel_path: f.rel_path.clone(),
-        abs_path: drive
-            .map(|d| d.abs_path(&f.rel_path))
-            .unwrap_or_else(|| f.rel_path.clone()),
+        abs_path,
         size_bytes: f.size_bytes,
         mtime: f.mtime,
         quality: parse_path(&f.rel_path, rules).quality,
@@ -317,6 +343,7 @@ fn file_info(f: &FileRecord, drive: Option<&Drive>, rules: &ParseRules) -> FileI
         episode: f.episode,
         episode_end: f.episode_end,
         subtitles: Vec::new(),
+        in_plex,
     }
 }
 
@@ -340,12 +367,16 @@ async fn title_detail(
     let rules = state.rules();
     let st = state.clone();
     let id = title_id.clone();
-    let (files, drives, problems) = blocking(move || {
+    let plex_on = state.settings().plex.enabled;
+    let (files, drives, problems, watch, thumb, plex_parts) = blocking(move || {
         st.db(|c| {
             Ok((
                 c.files_for_title(&id)?,
                 c.drives()?,
                 c.problems_for_title(&id)?,
+                c.plex_watch(&id)?,
+                c.poster_thumb(&id)?,
+                c.plex_counts()?.1,
             ))
         })
     })
@@ -354,12 +385,19 @@ async fn title_detail(
         return Err(not_found("title"));
     }
     let by_id: HashMap<i64, &Drive> = drives.iter().map(|d| (d.id, d)).collect();
+    let plex_folders = (plex_on && plex_parts > 0).then(|| plex::host_locations(&state));
+    let folders = plex_folders.as_deref();
     let is_sub =
         |f: &FileRecord| f.kind == FileKind::Subtitle || SUBTITLE_EXTS.contains(&f.ext.as_str());
 
     let mut videos: Vec<FileInfo> = Vec::new();
     for f in files.iter().filter(|f| !is_sub(f)) {
-        videos.push(file_info(f, by_id.get(&f.drive_id).copied(), &rules));
+        videos.push(file_info(
+            f,
+            by_id.get(&f.drive_id).copied(),
+            &rules,
+            folders,
+        ));
     }
     let mut orphans = Vec::new();
     for f in files.iter().filter(|f| is_sub(f)) {
@@ -378,7 +416,7 @@ async fn title_detail(
                     .map(|d| d.abs_path(&f.rel_path))
                     .unwrap_or_else(|| f.rel_path.clone()),
             ),
-            None => orphans.push(file_info(f, drive, &rules)),
+            None => orphans.push(file_info(f, drive, &rules, None)),
         }
     }
 
@@ -424,6 +462,13 @@ async fn title_detail(
             .into_iter()
             .map(|p| problem_info(p, &names))
             .collect(),
+        plex: watch.filter(|_| plex_on).map(|w| PlexInfo {
+            items: w.items,
+            watched: w.watched,
+            view_count: w.view_count,
+            last_viewed_at: w.last_viewed_at,
+        }),
+        has_poster: plex_on && thumb.is_some(),
     }))
 }
 
@@ -434,12 +479,13 @@ async fn problems(
     Query(q): Query<ProblemQuery>,
 ) -> ApiResult<ProblemList> {
     let st = state.clone();
-    let (items, counts, names) = blocking(move || {
+    let (items, counts, names, plex_names) = blocking(move || {
         st.db(|c| {
             Ok((
                 c.problems(q.kind, q.include_dismissed.unwrap_or(false))?,
                 c.problem_counts()?,
                 c.title_names()?,
+                c.plex_title_names()?,
             ))
         })
     })
@@ -449,7 +495,19 @@ async fn problems(
             .into_iter()
             .map(|(kind, count)| ProblemCount { kind, count })
             .collect(),
-        items: items.into_iter().map(|p| problem_info(p, &names)).collect(),
+        items: items
+            .into_iter()
+            .map(|p| {
+                let mut info = problem_info(p, &names);
+                if info.title.is_none()
+                    && let Some(id) = info.title_id.take()
+                {
+                    // No files on disk, so no title page: name it from Plex.
+                    info.title = plex_names.get(&id).cloned();
+                }
+                info
+            })
+            .collect(),
     }))
 }
 
@@ -504,12 +562,17 @@ async fn put_settings(
         .map_err(|e| Error(StatusCode::BAD_REQUEST, e))?;
     scan::Filter::new(&new.library)
         .map_err(|e| Error(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    let old = state.settings();
+    let remap = old.plex.path_map != new.plex.path_map;
     let st = state.clone();
     let saved = new.clone();
     blocking(move || {
         config::save_settings(&st.settings_path, &saved)?;
         st.set_settings(saved);
         scan::sync_drives(&st)?;
+        if remap {
+            plex::remap(&st)?;
+        }
         Ok(())
     })
     .await?;
@@ -517,4 +580,115 @@ async fn put_settings(
     state.watch_restart.notify_one();
     schedule::spawn_scan(&state);
     Ok(Json(new))
+}
+
+// ----- posters and Plex -----
+
+/// Cache file name: the title id, made safe for a file name, plus a hash of
+/// the Plex thumb path so a new poster in Plex gives a new file.
+fn poster_file(title_id: &str, thumb: &str) -> String {
+    let safe: String = title_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let hash = blake3::hash(thumb.as_bytes()).to_hex();
+    format!("{safe}-{}.jpg", &hash[..12])
+}
+
+async fn poster(
+    State(state): State<Shared>,
+    Path(title_id): Path<String>,
+) -> Result<Response, Error> {
+    if !state.settings().plex.enabled {
+        return Err(not_found("poster"));
+    }
+    let st = state.clone();
+    let id = title_id.clone();
+    let thumb = blocking(move || st.db(|c| c.poster_thumb(&id)))
+        .await?
+        .ok_or_else(|| not_found("poster"))?;
+    let path = state.poster_dir().join(poster_file(&title_id, &thumb));
+    let bytes = match tokio::fs::read(&path).await {
+        Ok(b) => b,
+        Err(_) => {
+            let st = state.clone();
+            let client = blocking(move || plex::client_for(&st)).await?;
+            let bytes = client
+                .poster(&thumb)
+                .await
+                .map_err(|e| Error(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+            if let Some(dir) = path.parent() {
+                let _ = tokio::fs::create_dir_all(dir).await;
+            }
+            if let Err(e) = tokio::fs::write(&path, &bytes).await {
+                tracing::warn!("could not cache poster {}: {e}", path.display());
+            }
+            bytes
+        }
+    };
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/jpeg"),
+            (header::CACHE_CONTROL, "max-age=86400"),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+async fn plex_status(State(state): State<Shared>) -> ApiResult<PlexStatus> {
+    let st = state.clone();
+    Ok(Json(blocking(move || plex::status(&st)).await?))
+}
+
+/// Body optional: without one, tests the saved address and token.
+async fn plex_test(State(state): State<Shared>, body: Bytes) -> ApiResult<PlexTestResult> {
+    let req: PlexTestRequest = if body.iter().all(u8::is_ascii_whitespace) {
+        PlexTestRequest::default()
+    } else {
+        serde_json::from_slice(&body).map_err(|e| Error(StatusCode::BAD_REQUEST, e.to_string()))?
+    };
+    Ok(Json(plex::test(&state, req.url, req.token).await))
+}
+
+async fn plex_token(
+    State(state): State<Shared>,
+    Json(req): Json<PlexTokenRequest>,
+) -> Result<StatusCode, Error> {
+    let st = state.clone();
+    let token = req.token.trim().to_string();
+    blocking(move || st.db(|c| c.set_secret(plex::TOKEN_KEY, &token))).await?;
+    state.log(
+        "settings",
+        if req.token.trim().is_empty() {
+            "Plex token cleared"
+        } else {
+            "Plex token saved"
+        },
+    );
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Sync now and return the status after it (errors are in `status.error`).
+async fn plex_sync(State(state): State<Shared>) -> ApiResult<PlexStatus> {
+    if !state.settings().plex.enabled {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "Plex is turned off in settings".into(),
+        ));
+    }
+    let _ = plex::sync_now(state.clone()).await;
+    let st = state.clone();
+    Ok(Json(blocking(move || plex::status(&st)).await?))
+}
+
+async fn plex_suggest(State(state): State<Shared>) -> ApiResult<Vec<PathMapSuggestion>> {
+    let st = state.clone();
+    Ok(Json(blocking(move || plex::suggest(&st)).await?))
 }
