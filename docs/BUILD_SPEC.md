@@ -392,11 +392,12 @@ Open port 8740 to the local subnet only if the app will run on another PC:
 
 ## 9. Games (v2)
 
-Track Linux PC games, including emulated games, on the separate gaming machine. Same rules as v1: view and report only.
+Track Linux PC games, including emulated games, on the separate gaming machine (Fedora). Same rules as v1: view and report only.
 
 ### How it fits
 
-- The same `mediaorgd` service is installed on the gaming PC with the games scanner switched on (`capabilities: ["games"]`). The media server keeps `["media"]`.
+- The same `mediaorgd` service is installed on the gaming PC, which also runs Fedora, from the same `media-organizer` RPM (section 7) with the games scanner switched on (`capabilities: ["games"]`). The media server keeps `["media"]`.
+- The RPM installs both roles; the role comes from config (`[games] enabled = true`, `[media] enabled = false` on the gaming PC), so one package serves both machines. Game folders under a user's home (Steam, Heroic, Lutris, `~/Games`) need the same read-only ACL setup as the media drives, granted by `install.sh` or the RPM's post-install step.
 - The desktop app connects to both machines (Settings > Machines: name, address, token) and adds a **Games** screen. Overview shows a card per machine.
 - No movies or TV are scanned on the gaming PC, and no games on the media server.
 
