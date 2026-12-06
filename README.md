@@ -16,7 +16,8 @@ systemd enforces it.
   through their APIs, on the same PC or over the home network.
 
 The full design is in [docs/BUILD_SPEC.md](docs/BUILD_SPEC.md) and
-[docs/BUILD_SPEC_V2_GAMES.md](docs/BUILD_SPEC_V2_GAMES.md).
+[docs/BUILD_SPEC_V2_GAMES.md](docs/BUILD_SPEC_V2_GAMES.md). For day-to-day usage on
+both machines, see [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
 
 ## Install on the server (Fedora)
 
