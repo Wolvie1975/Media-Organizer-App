@@ -6,7 +6,7 @@ As of 2026-12-05 · Repo: [Wolvie1975/Media-Organizer-App](https://github.com/Wo
 
 Media Organizer is a native Rust desktop app, backed by a Rust background service, that shows where every movie and TV episode lives across the two drives of a Fedora 45 Plex server. It also reports duplicates, shows split across drives, missing episodes and names Plex may misread.
 
-**v1 is view and report only.** It never moves, renames or deletes media files.
+**v1 is view and report first.** The service is strictly read-only. The desktop app offers one file action: **Move to Trash** for a single file, behind a confirm step, using the desktop's own Trash so it can be restored. Nothing is moved, renamed or permanently deleted.
 
 **v1 is done when** the owner can open the app, find any title and see its drive and folder in seconds, see what fills each drive, and review and export a report of problems.
 
@@ -21,7 +21,7 @@ Media Organizer is a native Rust desktop app, backed by a Rust background servic
 
 ### Not in v1
 
-Moving, renaming or deleting files (any media management); games (planned for v2, section 9); music and photo libraries; shipping Windows/macOS builds (Windows is used for development only); tray icon (GNOME has none without an extension); editing Plex's database; downloading metadata from the internet (posters come from Plex only); remote access from outside the home network; multiple users.
+Moving or renaming files, permanent deletes and bulk actions; games (planned for v2, section 9); music and photo libraries; shipping Windows/macOS builds (Windows is used for development only); tray icon (GNOME has none without an extension); editing Plex's database; downloading metadata from the internet (posters come from Plex only); remote access from outside the home network; multiple users.
 
 ## 2. Architecture
 
@@ -281,7 +281,7 @@ All calls send `X-Plex-Token`. Strictly read-only.
 | --- | --- |
 | `GET /status` | Service version, uptime, watching state, last scan, counts. |
 | `GET /drives` | Drives with size, free, mounted, file counts, space by category. |
-| `GET /titles?q=&kind=&drive=&problems=&page=` | Library grid: movies and shows grouped as titles. |
+| `GET /titles?q=&kind=&drive=&problems=&initial=&page=` (`initial`: `a`–`z` or `#`) | Library grid: movies and shows grouped as titles. |
 | `GET /titles/{title_id}` | Title detail: locations per drive, seasons, files, problems, Plex info. |
 | `GET /posters/{title_id}` | Cached poster image. |
 | `GET /problems?kind=` · `POST /problems/{id}/dismiss` | Problems list. |
@@ -304,9 +304,9 @@ Dark theme by default, one window with a left sidebar. First launch asks for the
 | Screen | v1 contents |
 | --- | --- |
 | **Overview** | Search box (jumps to Library results), one card per drive (path, used/total bar, movie and show counts), quick results, problem counts by kind, last scan time. |
-| **Library** | Filters: All, Movies, TV, each drive, Has problems. Poster grid (Plex posters, or a coloured tile with initials if Plex is off). Title, year or season count, drive badge (drive1, drive2, both, split). Clicking a title opens a detail panel (see below). |
+| **Library** | Filters: All, Movies, TV, each drive, Has problems, plus an **A–Z bar** (A to Z, and # for titles starting with a number or symbol). Poster grid (Plex posters, or a coloured tile with initials if Plex is off). Title, year or season count, drive badge (drive1, drive2, both, split). Clicking a title opens a detail panel (see below). |
 | **Drives** | Per drive: used/total and a block map of space by Movies, each large show (any show using 1% or more of the drive), other TV and free. A "Needs attention" panel (split shows, exact duplicates with the space they use) with **Show files** linking to the title. Recent activity list. |
-| **Problems** | Table of all problems with kind filter, title, detail, Dismiss, a link to the title, and **Export** (CSV or HTML). |
+| **Problems** | Opens on a **summary by kind**: count, a one-line explanation and what to do about it (e.g. duplicates: open the title, compare paths and Move to Trash), with CSV/HTML export per kind. Picking a kind shows a paginated list (Previous/Next) with title, detail, **Show title**, **Dismiss** and a "Back to summary" link. A toggle shows dismissed problems. |
 | **Activity** | Chronological log: files added/removed, drives mounted/unmounted, scans, errors. |
 | **Settings** | Drives (detected list, mounted status, Detect drives, rename/remove, role, "may be unplugged"), Background service (status, live watching, full scan schedule, last scan, Rescan now), Library rules, Plex (address, token, Test connection, path mappings with suggestions), Open folder mapping (app on another PC only), Reports (export inventory and problem reports, optional weekly summary), Appearance and about (theme, version, catalog size, back up catalog). |
 
@@ -317,6 +317,7 @@ Dark theme by default, one window with a left sidebar. First launch asks for the
 - For a show: season chips (S01, S02, ...); picking a season lists every episode file with the same details, and each season shows which drive it is on.
 - Selecting a file highlights it and shows its full path in a copyable box.
 - **Copy full path** copies the selected file's path. **Open folder** opens the containing folder in the file manager (`xdg-open`) when the app runs on the server; on another PC it is hidden unless a path mapping (e.g. `/mnt/media1` to `smb://plexbox/media1`) is set in Settings.
+- **Move to Trash** on a file: the first click turns into **Confirm Trash** / Cancel; confirming sends that one file to the desktop Trash (`gio trash` on Linux, Recycle Bin on Windows). This runs in the desktop app with the user's own permissions, through the same path mapping as Open folder, so the service stays read-only. Afterwards the app reloads the title, Library and Problems, and the service's watcher records the removal.
 - `GET /titles/{title_id}` returns all of this, including `abs_path` for each file.
 
 The app must stay responsive: all API calls are async, the grid loads in pages, posters load lazily.
@@ -329,7 +330,7 @@ There is no CI. Each phase ends with a PR merged into `development`, after these
 2. **Service: detect, scan, watch, API.** Drive detection, full scan, live watching, unmounted-drive safety, checks (including `wrong_drive` and fingerprints), API endpoints, systemd unit. *Done when:* the service runs on the server, catalogs both drives, and `curl /titles?q=alien` returns the right drive and path.
 3. **Desktop app: read-only screens.** Overview, Library, Drives (map only), Problems, Activity, Settings (view and save). *Done when:* the owner finds any title and its folder from the app, on the server and from another PC.
 4. **Plex.** Section discovery, item and part sync, Docker path-map suggestion, posters, `plex_unmatched`/`plex_missing` checks, Test connection. *Done when:* Library shows Plex posters and Problems lists items Plex didn't match.
-5. **Reports and polish.** CSV and HTML reports, Export buttons, optional weekly summary, packaging (`.desktop` file, systemd unit, `install.sh`). *Done when:* the owner exports a duplicates report and a full inventory, and a fresh install on the server works by following section 7.
+5. **Reports and polish.** CSV and HTML reports, Export buttons, optional weekly summary, packaging (`.desktop` file, systemd unit, `install.sh`, Fedora RPM via `packaging/build-rpm.sh`). *Done when:* the owner exports a duplicates report and a full inventory, and a fresh install on the server works by following section 7.
 
 ## 6. Testing
 
@@ -341,7 +342,13 @@ There is no CI. Each phase ends with a PR merged into `development`, after these
 
 ## 7. Install
 
-On the Fedora server, from a clone of the repo:
+Step-by-step instructions live in [FEDORA_SETUP.md](FEDORA_SETUP.md). In short:
+
+- Drives must be mounted at boot through `/etc/fstab` (e.g. under `/mnt`). Drives automounted under `/run/media/<user>` only appear after a desktop login, so the service would not see them at boot.
+- Rust 1.85 or newer is required. If Fedora's packaged Rust is older, remove it (`sudo dnf remove rust cargo`) and install current Rust with rustup.
+- **RPM:** `sudo dnf install rpm-build`, then `packaging/build-rpm.sh` builds the binaries and a `media-organizer` RPM that installs `mediaorgd`, `mediaorg`, the systemd unit and the desktop entry. `--no-build` packages existing release binaries.
+
+**Manual install.** On the Fedora server, from a clone of the repo:
 
 ```bash
 sudo dnf install rust cargo gcc pkgconf-pkg-config acl \
@@ -371,7 +378,7 @@ Open port 8740 to the local subnet only if the app will run on another PC:
 
 ## 8. Decisions
 
-- **Scope:** view and report only. No moving, renaming or deleting files in v1.
+- **Scope:** view and report, plus single-file Move to Trash with confirmation (added by Jason, 2026-12-06). The service stays read-only; no moves, renames, permanent deletes or bulk actions.
 - **GUI toolkit:** `iced`.
 - **Drives:** detected automatically (mounts + Plex library folders + filesystem UUID), confirmed in Settings.
 - **Size:** about 1,937 movies and 136 TV series, estimated 10,000 to 15,000 files.
