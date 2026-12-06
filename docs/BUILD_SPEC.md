@@ -346,9 +346,84 @@ Step-by-step instructions live in [FEDORA_SETUP.md](FEDORA_SETUP.md). In short:
 
 - Drives must be mounted at boot through `/etc/fstab` (e.g. under `/mnt`). Drives automounted under `/run/media/<user>` only appear after a desktop login, so the service would not see them at boot.
 - Rust 1.85 or newer is required. If Fedora's packaged Rust is older, remove it (`sudo dnf remove rust cargo`) and install current Rust with rustup.
-- **RPM:** `sudo dnf install rpm-build`, then `packaging/build-rpm.sh` builds the binaries and a `media-organizer` RPM that installs `mediaorgd`, `mediaorg`, the systemd unit and the desktop entry. `--no-build` packages existing release binaries.
+- **RPM (recommended):** see "Building and installing the RPM" below.
 
-**Manual install.** On the Fedora server, from a clone of the repo:
+
+### Building and installing the RPM
+
+The RPM installs both programs system-wide (`/usr/bin/mediaorgd`, `/usr/bin/mediaorg`), the systemd unit, the desktop launcher and icon, the inotify limit, the `mediaorg` user and `/var/lib/mediaorg`. On first install it writes `/etc/mediaorg/config.toml` with a random token. Use either the RPM or `install.sh` on a machine, not both.
+
+**1. Build tools (once, on the machine that builds):**
+
+```bash
+sudo dnf install git gcc pkgconf-pkg-config rpm-build acl \
+  libxkbcommon-devel wayland-devel fontconfig-devel
+rustc --version        # needs 1.85+; if older: sudo dnf remove rust cargo, then install rustup
+```
+
+**2. Build the package:**
+
+```bash
+cd ~/Media-Organizer-App
+git pull
+cargo test             # optional, recommended
+packaging/build-rpm.sh # builds release binaries, then the RPM
+```
+
+The package lands in `target/rpm/`, named like `media-organizer-0.1.0-1.fc45.x86_64.rpm`. The version comes from `version` in the workspace `Cargo.toml`. Use `packaging/build-rpm.sh --no-build` to package binaries you already built.
+
+**3. Install it** (on the same machine, or copy it first, e.g. `scp target/rpm/media-organizer-*.rpm gamerig:~`):
+
+```bash
+sudo dnf install ./target/rpm/media-organizer-*.rpm
+```
+
+If this machine used `install.sh` before, remove those copies first so only one is on the path (the catalog, settings and config are kept):
+
+```bash
+sudo systemctl disable --now mediaorgd
+sudo rm -f /usr/local/bin/mediaorgd /etc/systemd/system/mediaorgd.service
+rm -f ~/.local/bin/mediaorg ~/.local/share/applications/media-organizer.desktop
+sudo systemctl daemon-reload
+```
+
+**4. Let the service read the drives.** The RPM does not change permissions on your drives. For each media root (repeat per drive):
+
+```bash
+sudo setfacl -R -m u:mediaorg:rX /mnt/media1
+sudo find /mnt/media1 -type d -exec setfacl -d -m u:mediaorg:rX {} +
+sudo -u mediaorg ls /mnt/media1    # should list the folders
+```
+
+If that last command fails with "Permission denied" on a parent folder, add pass-through on it: `sudo setfacl -m u:mediaorg:x /run/media/<you>` (for example). NTFS and exFAT drives have no ACLs; mount them with options that let other users read them.
+
+**5. Optional, app on another PC:** edit `/etc/mediaorg/config.toml`, set `listen = "0.0.0.0:8740"`, and open the port to your home network only (adjust the subnet):
+
+```bash
+sudo firewall-cmd --permanent --add-rich-rule='rule family=ipv4 source address=192.168.1.0/24 port port=8740 protocol=tcp accept'
+sudo firewall-cmd --reload
+```
+
+**6. Start the service and check it:**
+
+```bash
+sudo systemctl enable --now mediaorgd
+systemctl status mediaorgd
+TOKEN=$(sudo sed -n 's/^token *= *"\(.*\)"/\1/p' /etc/mediaorg/config.toml)
+curl -s -H "Authorization: Bearer $TOKEN" http://localhost:8740/status
+```
+
+**7. Open the app.** Launch **Media Organizer** from the app menu (or run `mediaorg`). On first launch enter the address `http://localhost:8740` (or `http://<server>:8740` from another PC) and the token from step 6. Then open Settings, click **Detect drives**, and confirm them.
+
+**Upgrading:** pull, rebuild with `packaging/build-rpm.sh`, then `sudo dnf upgrade ./target/rpm/media-organizer-*.rpm`. The service restarts automatically and the config, catalog and Plex token are kept. The release number is always `1`, so if `version` in `Cargo.toml` hasn't changed, use `sudo dnf reinstall ./target/rpm/media-organizer-*.rpm` instead (or bump the version).
+
+**Uninstalling:** `sudo dnf remove media-organizer`. `/etc/mediaorg` and `/var/lib/mediaorg` are left in place; delete them by hand to remove all data.
+
+**Gaming PC (v2):** install the same RPM the same way, then set the games role and grant read access to the launcher and ROM folders as described in [BUILD_SPEC_V2_GAMES.md](BUILD_SPEC_V2_GAMES.md), section 5.
+
+### Manual install with install.sh
+
+On the Fedora server, from a clone of the repo:
 
 ```bash
 sudo dnf install rust cargo gcc pkgconf-pkg-config acl \

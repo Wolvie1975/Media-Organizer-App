@@ -201,8 +201,25 @@ One screen with three views, chosen by tabs at the top (the three concepts): **L
 
 ## 5. Packaging and install
 
-- Same `media-organizer` RPM on both machines; `packaging/build-rpm.sh` unchanged apart from new files.
-- `install.sh` (and the RPM's documented post-install step) gains `--role media|games|both`, writing `[roles]` to `/etc/mediaorg/config.toml` (default `media`, so v1 behaviour is unchanged).
+- Same `media-organizer` RPM on both machines; `packaging/build-rpm.sh` unchanged apart from new files. Build and install it as in [BUILD_SPEC.md, "Building and installing the RPM"](BUILD_SPEC.md#building-and-installing-the-rpm), then on the gaming PC:
+
+  ```bash
+  sudo dnf install ./media-organizer-*.rpm
+  sudo tee -a /etc/mediaorg/config.toml >/dev/null <<'EOF'
+
+  [roles]
+  media = false
+  games = true
+  EOF
+  # read access for the service (example for user "jason"; repeat per launcher folder and ROM root)
+  sudo setfacl -m u:mediaorg:x /home/jason /home/jason/.local /home/jason/.local/share
+  sudo setfacl -R -m u:mediaorg:rX /home/jason/.local/share/Steam/steamapps /mnt/roms
+  sudo find /mnt/roms -type d -exec setfacl -d -m u:mediaorg:rX {} +
+  sudo systemctl enable --now mediaorgd
+  ```
+
+  Phase 9 adds an RPM-friendly helper (`mediaorg-setup --role games`) so these ACL steps are one command.
+- `install.sh` and the new `mediaorg-setup` helper (shipped in the RPM) gain `--role media|games|both`, writing `[roles]` to `/etc/mediaorg/config.toml` (default `media`, so v1 behaviour is unchanged).
 - With `--role games`, it grants read-only access for the `mediaorg` user (asking first):
   - `setfacl -m u:mediaorg:x` on each home folder in `games.users` and on the parent folders down to each launcher folder;
   - `setfacl -R -m u:mediaorg:rX` plus default ACLs on the launcher data folders (Steam `steamapps` and `userdata/*/config`, Heroic config, Lutris data, RetroArch playlists, ES-DE gamelists) and on every Steam library folder, ROM root and loose root.
@@ -215,7 +232,7 @@ One screen with three views, chosen by tabs at the top (the three concepts): **L
 6. **Roles and multi-machine app.** `[roles]`, `capabilities` in `/status`, `Scanner` trait, `app.toml` machine list with migration, Settings > Machines, Overview card per machine, merged Problems/Activity. *Done when:* the app shows plexbox and a second test service side by side, and v1 behaviour is unchanged for a media-only machine.
 7. **Games scanner.** Steam, Heroic, Lutris, ROM roots, RetroArch, ES-DE, loose installs; games tables; checks; games API; watcher. *Done when:* on the gaming PC, `curl /games?q=` finds any installed game or ROM with its full path, and counts match each launcher's own library.
 8. **Games screen.** Library, Shelves and Storage views, detail panel, covers, games problems and inventory report. *Done when:* the owner finds any game, native or emulated, and its exact location from the app, and the Storage view's totals match `du` within 2%.
-9. **Packaging and docs.** `--role`, ACL setup for home folders, FEDORA_SETUP.md "Gaming PC" section, RPM rebuilt. *Done when:* a fresh install on the gaming PC works by following the docs alone.
+9. **Packaging and docs.** `--role`, `mediaorg-setup` helper in the RPM for roles and ACLs (home folders included), FEDORA_SETUP.md "Gaming PC" section, RPM rebuilt. *Done when:* a fresh install on the gaming PC works by following the docs alone.
 
 ## 7. Testing
 
