@@ -306,12 +306,18 @@ Start it from a terminal to see the error: `~/.local/bin/mediaorg`.
 
 To scan PC and emulated games on a second Fedora machine:
 
-1. **Install the RPM** (built with `packaging/build-rpm.sh`):
+1. **Install or upgrade the RPM** (built with `packaging/build-rpm.sh`):
+
+   First install:
 
    ```bash
-   sudo dnf install ./media-organizer-*.rpm
+   sudo dnf install ./media-organizer-0.2.1-1.fc45.x86_64.rpm
+   ```
 
-   sudo dnf install ./media-organizer-0.2.0-1.fc45.x86_64.rpm
+   Upgrading an existing install (keeps `/etc/mediaorg/config.toml` and `/var/lib/mediaorg/`, and restarts `mediaorgd`):
+
+   ```bash
+   sudo dnf upgrade ./media-organizer-0.2.1-1.fc45.x86_64.rpm
    ```
 
 2. **Configure the games role and read-only ACLs** (replace `/mnt/roms` if your ROMs live elsewhere):
