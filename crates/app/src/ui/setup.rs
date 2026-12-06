@@ -1,6 +1,6 @@
 //! First launch: service address and token.
 
-use iced::widget::{button, column, container, text, text_input};
+use iced::widget::{button, column, container, row, text, text_input};
 use iced::{Element, Fill};
 
 use crate::app::{App, Message};
@@ -15,9 +15,13 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }))
     .padding([8, 20])
     .on_press_maybe((!app.connecting && !s.token.trim().is_empty()).then_some(Message::Connect));
+    let skip = button(text("Skip for now"))
+        .style(button::secondary)
+        .padding([8, 16])
+        .on_press(Message::SkipSetup);
     let mut form = column![
         text("Media Organizer").size(28),
-        text("Connect to the Media Organizer service (mediaorgd) on your Plex server.")
+        text("Connect to a Media Organizer service (mediaorgd) on this PC or your home network.")
             .style(text::secondary),
         text("Service address").size(14),
         text_input("http://localhost:8740", &s.server)
@@ -32,7 +36,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         text("On the server, the token is in /etc/mediaorg/config.toml (install.sh prints it).")
             .size(12)
             .style(text::secondary),
-        connect,
+        row![connect, skip].spacing(10),
     ]
     .spacing(10)
     .max_width(460);

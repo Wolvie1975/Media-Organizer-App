@@ -334,6 +334,7 @@ pub enum Message {
     ServerChanged(String),
     TokenChanged(String),
     Connect,
+    SkipSetup,
     Connected(Res<Status>),
     SelectSettingsMachine(usize),
     MachineNameChanged(usize, String),
@@ -536,7 +537,7 @@ impl App {
     }
 
     pub fn title(&self) -> String {
-        "Media Organizer".into()
+        format!("Media Organizer v{}", env!("CARGO_PKG_VERSION"))
     }
 
     pub fn theme(&self) -> Theme {
@@ -932,6 +933,12 @@ impl App {
                 let c = Client::new(self.settings.server.trim(), self.settings.token.trim());
                 self.connecting = true;
                 Task::perform(c.status(), Message::Connected)
+            }
+            Message::SkipSetup => {
+                self.setup = false;
+                self.screen = Screen::Settings;
+                self.error = None;
+                Task::none()
             }
             Message::Connected(r) => {
                 self.connecting = false;

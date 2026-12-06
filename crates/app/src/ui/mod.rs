@@ -37,7 +37,18 @@ pub fn view(app: &App) -> Element<'_, Message> {
 }
 
 fn sidebar(app: &App) -> Element<'_, Message> {
-    let mut nav = column![text("Media Organizer").size(18), Space::new().height(16)].spacing(4);
+    let mut nav = column![
+        row![
+            text("Media Organizer").size(18),
+            Space::new().width(Fill),
+            text(format!("v{}", env!("CARGO_PKG_VERSION")))
+                .size(11)
+                .style(text::secondary),
+        ]
+        .align_y(Alignment::Center),
+        Space::new().height(16),
+    ]
+    .spacing(4);
     for s in Screen::ALL {
         if s == Screen::Library && !app.has_media() {
             continue;
