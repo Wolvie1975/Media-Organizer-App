@@ -308,6 +308,8 @@ To scan PC and emulated games on a second Fedora machine:
 
    ```bash
    sudo dnf install ./media-organizer-*.rpm
+
+   sudo dnf install ./media-organizer-0.2.0-1.fc45.x86_64.rpm
    ```
 
 2. **Configure the games role and read-only ACLs** (replace `/mnt/roms` if your ROMs live elsewhere):
