@@ -21,7 +21,7 @@ Media Organizer is a native Rust desktop app, backed by a Rust background servic
 
 ### Not in v1
 
-Moving, renaming or deleting files (any media management); music and photo libraries; shipping Windows/macOS builds (Windows is used for development only); tray icon (GNOME has none without an extension); editing Plex's database; downloading metadata from the internet (posters come from Plex only); remote access from outside the home network; multiple users.
+Moving, renaming or deleting files (any media management); games (planned for v2, section 9); music and photo libraries; shipping Windows/macOS builds (Windows is used for development only); tray icon (GNOME has none without an extension); editing Plex's database; downloading metadata from the internet (posters come from Plex only); remote access from outside the home network; multiple users.
 
 ## 2. Architecture
 
@@ -29,6 +29,8 @@ Two programs share one Rust workspace:
 
 1. **`mediaorgd` (service)** runs on the server under systemd. It owns the SQLite catalog, detects and watches the drives, runs scheduled full scans, reads from Plex, and serves a small HTTP JSON API on the LAN. It only needs read access to the drives.
 2. **`mediaorg` (desktop app)** is a GUI client. It reads everything through the service's API and never touches the drives or the catalog directly.
+
+**Built for more than one machine.** Even in v1, the app stores a *list* of services (one entry for now), and `GET /status` reports the service's `capabilities` (v1: `["media"]`). Scanners in `core` sit behind a `Scanner` trait so a games scanner can be added in v2 without reworking the service. See section 9.
 
 ```
  Desktop app  ──HTTP/JSON + token──▶  mediaorgd  ──▶  SQLite catalog
@@ -379,3 +381,73 @@ Open port 8740 to the local subnet only if the app will run on another PC:
 - **Platform:** developed on Windows, deployed only to Fedora 45 GNOME. Linux-only code sits behind `cfg`; release builds are made on the server.
 - **Workflow:** no CI; PRs into `development`, checks run locally (and on the server for phases 2 to 5).
 - **No tray icon** in v1 (GNOME has none by default).
+- **Games:** planned for v2 on the separate Linux gaming PC (section 9). Pending Jason's confirmation of v1 vs v2.
+
+## 9. Games (v2)
+
+Track Linux PC games, including emulated games, on the separate gaming machine. Same rules as v1: view and report only.
+
+### How it fits
+
+- The same `mediaorgd` service is installed on the gaming PC with the games scanner switched on (`capabilities: ["games"]`). The media server keeps `["media"]`.
+- The desktop app connects to both machines (Settings > Machines: name, address, token) and adds a **Games** screen. Overview shows a card per machine.
+- No movies or TV are scanned on the gaming PC, and no games on the media server.
+
+### Sources the games scanner reads
+
+Native and Flatpak install paths are both checked.
+
+| Source | What it reads |
+| --- | --- |
+| Steam (native and Proton) | `steamapps/libraryfolders.vdf` for every library folder, then each `appmanifest_<appid>.acf` for name, install folder and size. Proton prefixes from `steamapps/compatdata/<appid>`. Last played from `userdata/*/config/localconfig.vdf` when present. Paths: `~/.local/share/Steam`, `~/.var/app/com.valvesoftware.Steam/.local/share/Steam`. |
+| Heroic (Epic, GOG, Amazon) | Heroic's installed-games JSON files under `~/.config/heroic` or `~/.var/app/com.heroicgameslauncher.hgl/config/heroic`: title, install path, size, store. |
+| Lutris | `~/.local/share/lutris/pga.db` (SQLite, read-only): name, runner, platform, install directory, playtime, last played. |
+| Emulation: ROM folders | User-listed ROM roots. System from folder name (`snes`, `n64`, `psx`, `ps2`, `gba`, `switch`, ...) or file extension; title and region parsed from file names such as `Super Metroid (USA).sfc`. Multi-file sets (`.cue`+`.bin`, `.m3u`) count as one game. |
+| Emulation: front ends | RetroArch playlists (`.lpl` JSON in `~/.config/retroarch/playlists` or the Flatpak path) and ES-DE `gamelist.xml` files, for display names and which core/system is used. |
+| Loose installs | User-listed folders (e.g. `~/Games`); each subfolder with an executable, `.AppImage` or `start.sh` is one game. |
+
+### Catalog additions
+
+```sql
+CREATE TABLE games (
+  id INTEGER PRIMARY KEY,
+  source TEXT NOT NULL,          -- steam | heroic-epic | heroic-gog | heroic-amazon | lutris | rom | loose
+  source_id TEXT,                -- appid, app name, lutris slug, or file path
+  title TEXT NOT NULL, title_key TEXT NOT NULL,
+  system TEXT,                   -- 'pc' or emulated system, e.g. 'snes'
+  region TEXT,
+  install_path TEXT NOT NULL,    -- absolute path
+  size_bytes INTEGER,
+  runner TEXT,                   -- native, proton, wine, retroarch core, etc.
+  last_played INTEGER, playtime_min INTEGER,
+  last_seen TEXT NOT NULL,
+  UNIQUE (source, source_id)
+);
+```
+
+### Games screen
+
+- Filters: All, PC, Emulated (then by system), each source, Has problems. Grid with title, source badge, system and size; cover art only where a launcher already has it cached locally (no internet downloads).
+- Selecting a game shows the exact install path or ROM file path(s), size, source, runner, last played and playtime, with **Copy full path** and **Open folder** (same rules as Library).
+
+### Games checks (added to Problems)
+
+| Kind | Rule |
+| --- | --- |
+| `game_duplicate` | Same `title_key` installed from two sources (e.g. Steam and Heroic), or the same ROM title, system and region in two places. |
+| `game_broken` | A launcher lists a game whose install folder is missing. |
+| `orphan_prefix` | Proton prefix in `compatdata` for a Steam game that is no longer installed, with the space it uses. |
+| `rom_unknown` | ROM file whose system can't be determined. |
+
+### Build phases (v2)
+
+6. **Multi-machine app.** Machines list in Settings, Overview card per machine, capability-aware sidebar. *Done when:* the app shows both machines' status side by side.
+7. **Games scanner.** Steam, Heroic, Lutris, ROM folders, RetroArch/ES-DE, loose installs, games table, checks, API (`GET /games`, `GET /games/{id}`). *Done when:* the service on the gaming PC lists every installed game with its path, and `curl /games?q=` finds one.
+8. **Games screen and reports.** Games screen, games problems, CSV/HTML games inventory. *Done when:* the owner finds any game, native or emulated, and its exact location from the app.
+
+### Open questions for v2
+
+- Which launchers are actually used (Steam, Heroic, Lutris, others like Bottles or Faugus)?
+- Where the ROM folders live, and which front end, if any (RetroArch, ES-DE, other)?
+- Rough number of games and ROMs.
+
