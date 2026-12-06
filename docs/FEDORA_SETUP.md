@@ -341,6 +341,29 @@ To scan PC and emulated games on a second Fedora machine:
 
 ---
 
+## Using the app on both machines
+
+You can run the **Media Organizer** desktop app on either Fedora machine (or both) and connect it to both `mediaorgd` services:
+
+1. **Connect both machines:**
+   - On first launch, enter the local service address (`http://localhost:8740`) and token from `/etc/mediaorg/config.toml` (or click **Skip for now** to go straight to **Settings → Machines**).
+   - In **Settings → Machines**, add the second machine using its LAN address (e.g. `http://plexbox.local:8740` or `http://gamerig.local:8740`) and its token, then click **Add machine**. Use **Test** to verify the connection and see its capabilities (`media` / `games`).
+   - Repeat on the other PC if you want the same multi-machine view on both.
+
+2. **Screens:**
+   - **Overview:** Shows a status card for each machine (online/offline, last scan, movie/show/game/ROM counts), all drives/disks, and combined problem counts.
+   - **Library** *(shown when a media machine is connected)*: Search and filter movies/TV, inspect exact file paths, copy paths, open folders, or Move to Trash (with confirmation).
+   - **Drives:** Usage bars, block space maps, items needing attention, and recent activity.
+   - **Games** *(shown when a games machine is connected)*:
+     - **Library tab:** Search, sort (`Title`, `Size`, `Last played`), filter by PC/Emulated/source/system/A–Z, and click any game for its install path, Proton/Wine prefix, playtime, and ROM set files.
+     - **Shelves tab:** Counts and total size grouped by launcher source and emulated system, with **See all →** to jump into a filtered Library view.
+     - **Storage tab:** Per-disk usage split by source, searchable/sortable size table, and a **Needs attention** panel for leftover Proton/Faugus prefixes, duplicates, broken entries, and unknown ROMs.
+     - **Export CSV / HTML:** Downloads the full games inventory report to `~/Downloads`.
+   - **Problems & Activity:** Merged across both machines with a machine badge and machine filter. **Dismiss** routes back to whichever machine owns the problem.
+   - **Settings:** Use the **Service settings for** tabs at the top to switch between machines. **Library rules** and **Plex** appear only for media machines; **Open folder from another PC** lets you map remote paths (e.g. `/mnt/media1` → `smb://plexbox/media1`) when viewing a machine across the network.
+
+---
+
 ## Send me after the first run
 
 - The output of `cargo test` (or just "all ok").
