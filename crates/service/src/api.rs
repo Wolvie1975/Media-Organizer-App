@@ -283,6 +283,7 @@ async fn titles(State(state): State<Shared>, Query(q): Query<TitleQuery>) -> Api
                 kind: q.kind,
                 drive_id,
                 problems_only: q.problems.unwrap_or(false),
+                initial: q.initial,
                 limit: per_page,
                 offset: (page - 1) * per_page,
             };

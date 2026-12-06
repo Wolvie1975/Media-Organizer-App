@@ -1,0 +1,111 @@
+%global debug_package %{nil}
+
+Name:           media-organizer
+Version:        %{?_version}%{!?_version:0.1.0}
+Release:        1%{?dist}
+Summary:        Catalog media drives (read-only) and inspect Plex libraries
+
+License:        MIT
+URL:            https://github.com/Wolvie1975/Media-Organizer-App
+Source0:        %{name}-%{version}.tar.gz
+
+Requires:       acl
+Requires:       glib2
+Requires:       openssl
+Requires(pre):  shadow-utils
+Requires(post): systemd
+Requires(preun): systemd
+Requires(postun): systemd
+
+%description
+Media Organizer catalogs movie and TV drives (read-only), watches them for
+changes, syncs metadata from Plex, and highlights duplicates, missing episodes,
+naming issues, and mismatches. Includes the mediaorgd background service and
+the mediaorg desktop application.
+
+%prep
+%setup -q
+
+%build
+# Prebuilt release binaries are staged by packaging/build-rpm.sh.
+
+%install
+install -D -m 0755 bin/mediaorgd %{buildroot}%{_bindir}/mediaorgd
+install -D -m 0755 bin/mediaorg  %{buildroot}%{_bindir}/mediaorg
+
+sed 's|ExecStart=/usr/local/bin/mediaorgd|ExecStart=%{_bindir}/mediaorgd|' \
+    packaging/mediaorgd.service > mediaorgd.service.rpm
+install -D -m 0644 mediaorgd.service.rpm %{buildroot}%{_unitdir}/mediaorgd.service
+
+install -D -m 0644 /dev/stdin %{buildroot}%{_sysctldir}/90-mediaorg.conf <<'EOF'
+fs.inotify.max_user_watches = 524288
+EOF
+
+install -D -m 0644 /dev/stdin %{buildroot}%{_sysusersdir}/mediaorg.conf <<'EOF'
+u mediaorg - "Media Organizer service" /var/lib/mediaorg /usr/sbin/nologin
+EOF
+
+sed 's|@BINDIR@|%{_bindir}|g' packaging/media-organizer.desktop > media-organizer.desktop.rpm
+install -D -m 0644 media-organizer.desktop.rpm \
+    %{buildroot}%{_datadir}/applications/media-organizer.desktop
+install -D -m 0644 packaging/media-organizer.svg \
+    %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/media-organizer.svg
+
+install -d -m 0755 %{buildroot}%{_sysconfdir}/mediaorg
+install -d -m 0750 %{buildroot}%{_sharedstatedir}/mediaorg
+install -d -m 0750 %{buildroot}%{_sharedstatedir}/mediaorg/posters
+install -d -m 0750 %{buildroot}%{_sharedstatedir}/mediaorg/reports
+
+%pre
+getent group mediaorg >/dev/null || groupadd -r mediaorg
+getent passwd mediaorg >/dev/null || \
+    useradd -r -g mediaorg -d %{_sharedstatedir}/mediaorg -s /usr/sbin/nologin \
+    -c "Media Organizer service" mediaorg
+exit 0
+
+%post
+if [ ! -f %{_sysconfdir}/mediaorg/config.toml ]; then
+    if command -v openssl >/dev/null 2>&1; then
+        TOKEN="$(openssl rand -hex 32)"
+    else
+        TOKEN="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+    fi
+    umask 027
+    cat >%{_sysconfdir}/mediaorg/config.toml <<EOF
+# Media Organizer service bootstrap config (written by RPM install).
+# Restart the service after a change:
+#   sudo systemctl restart mediaorgd
+
+[api]
+listen = "127.0.0.1:8740"
+token  = "$TOKEN"
+EOF
+    umask 022
+    chown root:mediaorg %{_sysconfdir}/mediaorg/config.toml
+    chmod 0640 %{_sysconfdir}/mediaorg/config.toml
+fi
+sysctl -q -p %{_sysctldir}/90-mediaorg.conf >/dev/null 2>&1 || :
+%systemd_post mediaorgd.service
+
+%preun
+%systemd_preun mediaorgd.service
+
+%postun
+%systemd_postun_with_restart mediaorgd.service
+
+%files
+%{_bindir}/mediaorgd
+%{_bindir}/mediaorg
+%{_unitdir}/mediaorgd.service
+%{_sysctldir}/90-mediaorg.conf
+%{_sysusersdir}/mediaorg.conf
+%{_datadir}/applications/media-organizer.desktop
+%{_datadir}/icons/hicolor/scalable/apps/media-organizer.svg
+%dir %attr(0755,root,root) %{_sysconfdir}/mediaorg
+%dir %attr(0750,mediaorg,mediaorg) %{_sharedstatedir}/mediaorg
+%dir %attr(0750,mediaorg,mediaorg) %{_sharedstatedir}/mediaorg/posters
+%dir %attr(0750,mediaorg,mediaorg) %{_sharedstatedir}/mediaorg/reports
+
+%changelog
+* Sat Dec 05 2026 Media Organizer <noreply@example.com> - 0.1.0-1
+- Initial RPM package for mediaorgd and mediaorg

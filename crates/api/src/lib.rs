@@ -92,6 +92,8 @@ pub struct TitleQuery {
     /// Drive label.
     pub drive: Option<String>,
     pub problems: Option<bool>,
+    /// Starting character: `"a"`..`"z"` or `"#"` for numbers/symbols.
+    pub initial: Option<String>,
     /// 1-based.
     pub page: Option<u32>,
     pub per_page: Option<u32>,

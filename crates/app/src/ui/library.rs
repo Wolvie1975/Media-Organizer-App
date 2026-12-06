@@ -36,6 +36,31 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
     chips = chips.push(chip("Has problems".into(), LibFilter::Problems));
 
+    let mut alpha = row![
+        button(text("All").size(12))
+            .padding([3, 8])
+            .style(style::nav(l.initial.is_none()))
+            .on_press(Message::LibraryInitial(None)),
+        button(text("#").size(12))
+            .padding([3, 8])
+            .style(style::nav(l.initial.as_deref() == Some("#")))
+            .on_press(Message::LibraryInitial(Some("#".into()))),
+    ]
+    .spacing(4);
+    for ch in 'A'..='Z' {
+        let key = ch.to_ascii_lowercase().to_string();
+        let active_ch = l.initial.as_deref() == Some(key.as_str());
+        alpha = alpha.push(
+            button(text(ch.to_string()).size(12))
+                .padding([3, 7])
+                .style(style::nav(active_ch))
+                .on_press(Message::LibraryInitial(Some(key))),
+        );
+    }
+    let alpha_bar = scrollable(alpha).direction(scrollable::Direction::Horizontal(
+        scrollable::Scrollbar::new().width(4).scroller_width(4),
+    ));
+
     let header =
         row![heading("Library"), Space::new().width(Fill), search].align_y(Alignment::Center);
 
@@ -87,7 +112,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
     } else if l.detail_loading.is_some() {
         content = content.push(card(text("Loading…")).width(460).height(Fill));
     }
-    column![header, chips, content].spacing(12).into()
+    column![header, chips, alpha_bar, content]
+        .spacing(10)
+        .into()
 }
 
 /// The Plex poster, or a coloured tile with initials.
@@ -129,11 +156,24 @@ fn tile<'a>(app: &'a App, t: &'a TitleSummary, selected: bool) -> Element<'a, Me
     if t.problem_count > 0 {
         meta = meta.push(badge(t.problem_count.to_string(), super::color(0xe0a43a)));
     }
-    button(column![poster, text(&t.title).size(14).height(38), meta].spacing(6))
-        .padding(6)
-        .style(style::row_button(selected))
-        .on_press(Message::OpenTitle(t.title_id.clone()))
-        .into()
+    button(
+        column![
+            poster,
+            container(
+                text(&t.title)
+                    .size(14)
+                    .wrapping(text::Wrapping::WordOrGlyph)
+            )
+            .height(38)
+            .clip(true),
+            meta
+        ]
+        .spacing(6),
+    )
+    .padding(6)
+    .style(style::row_button(selected))
+    .on_press(Message::OpenTitle(t.title_id.clone()))
+    .into()
 }
 
 fn detail_panel<'a>(app: &'a App, d: &'a TitleDetail) -> Element<'a, Message> {
@@ -190,7 +230,10 @@ fn detail_panel<'a>(app: &'a App, d: &'a TitleDetail) -> Element<'a, Message> {
         col = col.push(
             row![
                 badge(format::problem_kind(p.kind), style::problem_color(p.kind)),
-                text(&p.detail).size(12).width(Fill)
+                text(&p.detail)
+                    .size(12)
+                    .width(Fill)
+                    .wrapping(text::Wrapping::WordOrGlyph)
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -256,6 +299,37 @@ fn detail_panel<'a>(app: &'a App, d: &'a TitleDetail) -> Element<'a, Message> {
                     .on_press(Message::OpenFolder(f.abs_path.clone())),
             );
         }
+        if app.file_target(&f.abs_path).is_some() {
+            actions = actions.push(Space::new().width(Fill));
+            if l.confirm_trash == Some(f.id) {
+                actions = actions
+                    .push(
+                        button(
+                            text(if l.trashing {
+                                "Trashing…"
+                            } else {
+                                "Confirm Trash"
+                            })
+                            .size(13),
+                        )
+                        .style(button::danger)
+                        .on_press_maybe(
+                            (!l.trashing).then_some(Message::ConfirmTrash(f.abs_path.clone())),
+                        ),
+                    )
+                    .push(
+                        button(text("Cancel").size(13))
+                            .style(button::secondary)
+                            .on_press_maybe((!l.trashing).then_some(Message::CancelTrash)),
+                    );
+            } else {
+                actions = actions.push(
+                    button(text("Move to Trash").size(13))
+                        .style(button::danger)
+                        .on_press(Message::RequestTrash(f.id)),
+                );
+            }
+        }
         col = col.push(
             container(
                 column![
@@ -302,10 +376,13 @@ fn file_row(f: &FileInfo, selected: bool) -> Element<'_, Message> {
         details.push("not in Plex".into());
     }
     let mut info = column![
-        text(format!("{ep}{}", format::file_name(&f.rel_path))).size(13),
+        text(format!("{ep}{}", format::file_name(&f.rel_path)))
+            .size(13)
+            .wrapping(text::Wrapping::WordOrGlyph),
         text(format::parent(&f.abs_path).to_string())
             .size(11)
-            .style(text::secondary),
+            .style(text::secondary)
+            .wrapping(text::Wrapping::WordOrGlyph),
         row![
             drive_badge(&f.drive),
             text(details.join(" · ")).size(11).style(text::secondary)

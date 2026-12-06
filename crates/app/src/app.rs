@@ -65,6 +65,7 @@ pub enum LibFilter {
 pub struct Library {
     pub search: String,
     pub filter: Option<LibFilter>,
+    pub initial: Option<String>,
     pub page: u32,
     pub result: Option<TitlePage>,
     pub loading: bool,
@@ -73,6 +74,8 @@ pub struct Library {
     pub detail_loading: Option<String>,
     pub season: Option<i32>,
     pub selected_file: Option<i64>,
+    pub confirm_trash: Option<i64>,
+    pub trashing: bool,
 }
 
 #[derive(Debug, Default)]
@@ -82,10 +85,21 @@ pub struct Overview {
     seq: u64,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Problems {
     pub kind: Option<ProblemKind>,
     pub show_dismissed: bool,
+    pub page: u32,
+}
+
+impl Default for Problems {
+    fn default() -> Self {
+        Self {
+            kind: None,
+            show_dismissed: false,
+            page: 1,
+        }
+    }
 }
 
 /// Text fields of the Settings form that are edited as free text.
@@ -228,6 +242,7 @@ pub enum Message {
     // library
     LibrarySearch(String),
     LibraryFilter(LibFilter),
+    LibraryInitial(Option<String>),
     LibraryPage(u32),
     TitlesLoaded(u64, Res<TitlePage>),
     OpenTitle(String),
@@ -237,8 +252,13 @@ pub enum Message {
     SelectFile(i64),
     CopyPath(String),
     OpenFolder(String),
+    RequestTrash(i64),
+    CancelTrash,
+    ConfirmTrash(String),
+    Trashed(Res<()>),
     // problems
     ProblemKindFilter(Option<ProblemKind>),
+    ProblemPage(u32),
     ShowDismissed(bool),
     Dismiss(i64),
     Dismissed(Res<()>),
@@ -398,6 +418,7 @@ impl App {
         let l = &self.library;
         let mut q = TitlesQuery {
             q: Some(l.search.trim().to_string()).filter(|s| !s.is_empty()),
+            initial: l.initial.clone(),
             page: l.page.max(1),
             per_page: PER_PAGE,
             ..Default::default()
@@ -666,6 +687,11 @@ impl App {
                 self.library.page = 1;
                 self.load_titles()
             }
+            Message::LibraryInitial(init) => {
+                self.library.initial = init;
+                self.library.page = 1;
+                self.load_titles()
+            }
             Message::LibraryPage(p) => {
                 self.library.page = p.max(1);
                 self.load_titles()
@@ -709,6 +735,7 @@ impl App {
                         if !same {
                             self.library.season = d.seasons.first().map(|s| s.season);
                             self.library.selected_file = d.files.first().map(|f| f.id);
+                            self.library.confirm_trash = None;
                         }
                         self.library.detail = Some(d);
                     }
@@ -724,10 +751,12 @@ impl App {
             }
             Message::CloseDetail => {
                 self.library.detail = None;
+                self.library.confirm_trash = None;
                 Task::none()
             }
             Message::SelectSeason(s) => {
                 self.library.season = Some(s);
+                self.library.confirm_trash = None;
                 if let Some(d) = &self.library.detail {
                     self.library.selected_file =
                         d.files.iter().find(|f| f.season == Some(s)).map(|f| f.id);
@@ -736,6 +765,7 @@ impl App {
             }
             Message::SelectFile(id) => {
                 self.library.selected_file = Some(id);
+                self.library.confirm_trash = None;
                 Task::none()
             }
             Message::CopyPath(p) => iced::clipboard::write(p),
@@ -747,18 +777,60 @@ impl App {
                 }
                 Task::none()
             }
+            Message::RequestTrash(id) => {
+                self.library.confirm_trash = Some(id);
+                Task::none()
+            }
+            Message::CancelTrash => {
+                self.library.confirm_trash = None;
+                Task::none()
+            }
+            Message::ConfirmTrash(path) => {
+                let Some(target) = self.file_target(&path) else {
+                    self.library.confirm_trash = None;
+                    return Task::none();
+                };
+                self.library.trashing = true;
+                Task::perform(async move { trash_file(&target) }, Message::Trashed)
+            }
+            Message::Trashed(r) => {
+                self.library.trashing = false;
+                self.library.confirm_trash = None;
+                if let Err(e) = r {
+                    self.fail(e);
+                    return Task::none();
+                }
+                let mut t = vec![self.load_problems(), self.load_titles()];
+                if let Some(c) = self.client() {
+                    t.push(Task::perform(c.clone().status(), Message::StatusLoaded));
+                    if let Some(d) = &self.library.detail {
+                        t.push(Task::perform(
+                            c.title(d.summary.title_id.clone()),
+                            Message::TitleLoaded,
+                        ));
+                    }
+                }
+                Task::batch(t)
+            }
 
             // ----- problems -----
             Message::ProblemKindFilter(k) => {
                 self.problems_ui.kind = k;
+                self.problems_ui.page = 1;
+                Task::none()
+            }
+            Message::ProblemPage(p) => {
+                self.problems_ui.page = p.max(1);
                 Task::none()
             }
             Message::ShowDismissed(b) => {
                 self.problems_ui.show_dismissed = b;
+                self.problems_ui.page = 1;
                 self.load_problems()
             }
             Message::ShowProblemsOf(k) => {
                 self.problems_ui.kind = Some(k);
+                self.problems_ui.page = 1;
                 self.update(Message::Navigate(Screen::Problems))
             }
             Message::Dismiss(id) => match self.client() {
@@ -1155,16 +1227,23 @@ impl App {
     /// on this machine, else the folder through a path mapping; `None` hides
     /// the button.
     pub fn folder_target(&self, abs_path: &str) -> Option<String> {
-        let folder = crate::format::parent(abs_path);
+        self.resolve_local_path(crate::format::parent(abs_path))
+    }
+
+    pub fn file_target(&self, abs_path: &str) -> Option<String> {
+        self.resolve_local_path(abs_path)
+    }
+
+    fn resolve_local_path(&self, path: &str) -> Option<String> {
         if self.client.as_ref().is_some_and(Client::is_local) {
-            return Some(folder.to_string());
+            return Some(path.to_string());
         }
         let maps = &self.settings.loaded.as_ref()?.open_folder.map;
         maps.iter()
-            .filter(|m| !m.server.is_empty() && folder.starts_with(&m.server))
+            .filter(|m| !m.server.is_empty() && path.starts_with(&m.server))
             .max_by_key(|m| m.server.len())
             .map(|m| {
-                let rest = &folder[m.server.len()..];
+                let rest = &path[m.server.len()..];
                 format!("{}{}", m.client.trim_end_matches('/'), rest)
             })
     }
@@ -1229,6 +1308,48 @@ fn open_in_file_manager(target: &str) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("could not open {target}: {e}"))
+}
+
+/// Move a local file to the desktop Trash / Recycle Bin.
+fn trash_file(target: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    let out = {
+        let p = target.replace('/', "\\").replace('\'', "''");
+        let script = format!(
+            "Add-Type -AssemblyName Microsoft.VisualBasic; \
+             [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile('{p}', \
+             'OnlyErrorDialogs', 'SendToRecycleBin')"
+        );
+        std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &script])
+            .output()
+    };
+    #[cfg(target_os = "macos")]
+    let out = {
+        let escaped = target.replace('\\', "\\\\").replace('"', "\\\"");
+        std::process::Command::new("osascript")
+            .args([
+                "-e",
+                &format!("tell application \"Finder\" to delete POSIX file \"{escaped}\""),
+            ])
+            .output()
+    };
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let out = std::process::Command::new("gio")
+        .args(["trash", target])
+        .output();
+
+    let out = out.map_err(|e| format!("could not trash {target}: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if err.is_empty() {
+            format!("could not trash {target} (exit {})", out.status)
+        } else {
+            format!("could not trash {target}: {err}")
+        })
+    }
 }
 
 #[cfg(test)]

@@ -38,6 +38,8 @@ pub struct TitlesQuery {
     pub drive: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub problems: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial: Option<String>,
     pub page: u32,
     pub per_page: u32,
 }

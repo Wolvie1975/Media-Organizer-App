@@ -44,6 +44,8 @@ pub struct TitleFilter {
     pub drive_id: Option<i64>,
     /// Only titles with an active (not dismissed) problem.
     pub problems_only: bool,
+    /// Starting character: `"a"`..`"z"` or `"#"` for numbers/symbols.
+    pub initial: Option<String>,
     pub limit: u32,
     pub offset: u32,
 }
@@ -250,6 +252,17 @@ impl Catalog {
                 .filter(|q| !q.is_empty())
                 .map(|q| format!("%{q}%"));
         let kind = f.kind.map(TitleKind::id_prefix);
+        let (initial_non_alpha, initial_char) = match f.initial.as_deref() {
+            Some("#") => (1_i64, None),
+            Some(s) => {
+                let c = s
+                    .chars()
+                    .find(|c| c.is_ascii_alphabetic())
+                    .map(|c| c.to_ascii_lowercase().to_string());
+                (0_i64, c)
+            }
+            None => (0_i64, None),
+        };
         let mut stmt = self.conn.prepare(
             "WITH t AS (
                SELECT title_id, MIN(title_key) AS title_key, MIN(title) AS title, MAX(year) AS year,
@@ -268,12 +281,23 @@ impl Catalog {
                AND (?3 IS NULL OR EXISTS (SELECT 1 FROM files f2
                                           WHERE f2.title_id = t.title_id AND f2.drive_id = ?3))
                AND (?4 = 0 OR COALESCE(p.n, 0) > 0)
+               AND (?5 = 0 OR NOT (substr(t.title_key, 1, 1) BETWEEN 'a' AND 'z'))
+               AND (?6 IS NULL OR substr(t.title_key, 1, 1) = ?6)
              ORDER BY t.title_key, t.year
-             LIMIT ?5 OFFSET ?6",
+             LIMIT ?7 OFFSET ?8",
         )?;
         let mut total = 0;
         let rows = stmt.query_map(
-            params![q, kind, f.drive_id, f.problems_only, f.limit, f.offset],
+            params![
+                q,
+                kind,
+                f.drive_id,
+                f.problems_only,
+                initial_non_alpha,
+                initial_char,
+                f.limit,
+                f.offset
+            ],
             |r| {
                 let title_id: String = r.get(0)?;
                 let drives: Option<String> = r.get(6)?;

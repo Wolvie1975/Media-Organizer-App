@@ -16,7 +16,9 @@ to the drives: systemd blocks it.
 
 ## 1. Before you start
 
-- Both media drives are **mounted** (e.g. under `/mnt` or `/run/media/<you>`).
+- Both media drives are **mounted** (e.g. under `/mnt` via `/etc/fstab`; drives
+  automounted under `/run/media/<you>` only mount after desktop login, not at
+  boot).
 - You can use `sudo`.
 - Plex runs in Docker with **host networking** or **port 32400 published**,
   so the service can reach it at `http://localhost:32400`. Check with:
@@ -31,6 +33,8 @@ to the drives: systemd blocks it.
 ---
 
 ## 2. Get the code
+
+If `git` isn't installed yet: `sudo dnf install git`.
 
 ```bash
 cd ~
@@ -62,10 +66,11 @@ Check the Rust version: it needs **1.85 or newer**.
 rustc --version
 ```
 
-If it's older, or step 5 fails with "requires rustc 1.xx", install current
-Rust with rustup and open a new terminal:
+If it's older, or step 4 fails with "requires rustc 1.xx", remove the distro
+packages, install current Rust with rustup, and open a new terminal:
 
 ```bash
+sudo dnf remove rust cargo
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
 
