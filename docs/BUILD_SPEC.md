@@ -30,7 +30,7 @@ Two programs share one Rust workspace:
 1. **`mediaorgd` (service)** runs on the server under systemd. It owns the SQLite catalog, detects and watches the drives, runs scheduled full scans, reads from Plex, and serves a small HTTP JSON API on the LAN. It only needs read access to the drives.
 2. **`mediaorg` (desktop app)** is a GUI client. It reads everything through the service's API and never touches the drives or the catalog directly.
 
-**Built for more than one machine.** Even in v1, the app stores a *list* of services (one entry for now), and `GET /status` reports the service's `capabilities` (v1: `["media"]`). Scanners in `core` sit behind a `Scanner` trait so a games scanner can be added in v2 without reworking the service. See section 9.
+**Room for more machines.** v1 connects the app to one service. v2 (section 9) turns that into a list of machines, adds `capabilities` to `GET /status`, and puts scanners behind a `Scanner` trait so the games scanner plugs into the same service.
 
 ```
  Desktop app  ──HTTP/JSON + token──▶  mediaorgd  ──▶  SQLite catalog
@@ -441,7 +441,7 @@ CREATE TABLE games (
 
 ### Build phases (v2)
 
-6. **Multi-machine app.** Machines list in Settings, Overview card per machine, capability-aware sidebar. *Done when:* the app shows both machines' status side by side.
+6. **Multi-machine app.** Change the app's single service setting into a Machines list in Settings, add `capabilities` to `GET /status`, a `Scanner` trait in `core`, an Overview card per machine and a capability-aware sidebar. *Done when:* the app shows both machines' status side by side.
 7. **Games scanner.** Steam, Heroic, Lutris, ROM folders, RetroArch/ES-DE, loose installs, games table, checks, API (`GET /games`, `GET /games/{id}`). *Done when:* the service on the gaming PC lists every installed game with its path, and `curl /games?q=` finds one.
 8. **Games screen and reports.** Games screen, games problems, CSV/HTML games inventory. *Done when:* the owner finds any game, native or emulated, and its exact location from the app.
 
