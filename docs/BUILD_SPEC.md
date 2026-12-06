@@ -381,7 +381,7 @@ Open port 8740 to the local subnet only if the app will run on another PC:
 - **Platform:** developed on Windows, deployed only to Fedora 45 GNOME. Linux-only code sits behind `cfg`; release builds are made on the server.
 - **Workflow:** no CI; PRs into `development`, checks run locally (and on the server for phases 2 to 5).
 - **No tray icon** in v1 (GNOME has none by default).
-- **Games:** planned for v2 on the separate Linux gaming PC (section 9). Pending Jason's confirmation of v1 vs v2.
+- **Games:** v2, after movies and TV ship, on the separate Linux gaming PC (section 9). Confirmed 2026-12-06.
 
 ## 9. Games (v2)
 
