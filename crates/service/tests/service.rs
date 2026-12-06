@@ -905,3 +905,42 @@ async fn weekly_summary_once_a_week() {
     let next = reports::weekly_summary_if_due(&f.state, day("2026-12-14")).unwrap();
     assert!(next.unwrap().ends_with("summary-2026-12-14.html"));
 }
+
+#[tokio::test]
+async fn games_only_role_disables_media_endpoints() {
+    let dir = tempfile::tempdir().unwrap();
+    let catalog = Catalog::open(dir.path().join("catalog.db")).unwrap();
+    let state = AppState::new_with_roles(
+        catalog,
+        Settings::default(),
+        dir.path().join("settings.toml"),
+        TOKEN.into(),
+        mediaorg_service::config::RolesConfig {
+            media: false,
+            games: true,
+        },
+        Arc::new(ExistsProbe),
+    );
+    let app = api::router(state);
+
+    let status = get(&app, "/status").await;
+    assert_eq!(status["capabilities"], serde_json::json!(["games"]));
+    assert_eq!(status["game_count"], 0);
+    assert_eq!(status["rom_count"], 0);
+
+    let req = Request::builder()
+        .uri("/titles")
+        .header("authorization", format!("Bearer {TOKEN}"))
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let err: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(err["error"], "role_disabled");
+
+    // Shared endpoints still work on a games-only service.
+    assert!(get(&app, "/drives").await.is_array());
+    assert!(get(&app, "/problems").await["items"].is_array());
+    assert!(get(&app, "/activity").await.is_array());
+}

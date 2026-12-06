@@ -300,6 +300,37 @@ Start it from a terminal to see the error: `~/.local/bin/mediaorg`.
 
 ---
 
+## Gaming PC (Fedora)
+
+To scan PC and emulated games on a second Fedora machine:
+
+1. **Install the RPM** (built with `packaging/build-rpm.sh`):
+
+   ```bash
+   sudo dnf install ./media-organizer-*.rpm
+   ```
+
+2. **Configure the games role and read-only ACLs** (replace `/mnt/roms` if your ROMs live elsewhere):
+
+   ```bash
+   sudo mediaorg-setup --role games --lan --rom-root /mnt/roms
+   ```
+
+   This writes `[roles]` (`media = false`, `games = true`), sets `listen = "0.0.0.0:8740"` in `/etc/mediaorg/config.toml`, grants `mediaorg` read-only (`rX`) ACLs to your Steam, Heroic, Faugus, RetroArch, ES-DE, and ROM folders, and prints the service token.
+
+   > **SELinux note:** Home folders are labeled `user_home_t`, and `/usr/bin/mediaorgd` from the RPM runs unconfined, so POSIX ACLs are enough.
+
+3. **Open port 8740 to your home network only:**
+
+   ```bash
+   sudo firewall-cmd --permanent --add-rich-rule='rule family=ipv4 source address=192.168.1.0/24 port port=8740 protocol=tcp accept'
+   sudo firewall-cmd --reload
+   ```
+
+4. **Add the gaming PC in the desktop app:** open **Settings → Machines**, add the gaming PC's address (e.g. `http://gamerig.local:8740`) and the token printed in step 2, then click **Add machine**.
+
+---
+
 ## Send me after the first run
 
 - The output of `cargo test` (or just "all ok").

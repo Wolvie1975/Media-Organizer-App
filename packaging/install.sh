@@ -6,22 +6,25 @@
 #   sudo packaging/install.sh        # add --lan if the app will run on another PC
 #
 # Options:
-#   --lan      listen on all interfaces (0.0.0.0:8740) instead of localhost
-#   --yes      grant read access to every drive found without asking
-#   --no-app   install only the service (skip the desktop app)
+#   --role media|games|both   service role(s) to enable (default: media)
+#   --lan                     listen on all interfaces (0.0.0.0:8740) instead of localhost
+#   --yes                     grant read access without asking
+#   --no-app                  install only the service (skip the desktop app)
 
 set -euo pipefail
 
+ROLE="media"
 LAN=0
 YES=0
 APP=1
-for arg in "$@"; do
-    case "$arg" in
-        --lan) LAN=1 ;;
-        --yes | -y) YES=1 ;;
-        --no-app) APP=0 ;;
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --role) ROLE="${2:-}"; shift 2 ;;
+        --lan) LAN=1; shift ;;
+        --yes | -y) YES=1; shift ;;
+        --no-app) APP=0; shift ;;
         -h | --help)
-            sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
@@ -98,6 +101,13 @@ EOF
     umask 022
 fi
 chown root:"$SVC_USER" "$CONFIG"
+install -m 0755 "$REPO/packaging/mediaorg-setup" /usr/local/bin/mediaorg-setup
+SETUP_ARGS=(--role "$ROLE")
+[ "$LAN" -eq 1 ] && SETUP_ARGS+=(--lan)
+[ "$YES" -eq 1 ] && SETUP_ARGS+=(--yes)
+if [ "$ROLE" != "media" ]; then
+    /usr/local/bin/mediaorg-setup "${SETUP_ARGS[@]}"
+fi
 chmod 0640 "$CONFIG"
 TOKEN="$(sed -n 's/^token *= *"\([^"]*\)".*/\1/p' "$CONFIG" | head -n1)"
 [ -n "$TOKEN" ] || die "no token found in $CONFIG"

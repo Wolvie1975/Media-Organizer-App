@@ -2,6 +2,7 @@
 
 mod activity;
 mod drives;
+mod games;
 mod library;
 mod overview;
 mod problems;
@@ -22,6 +23,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         Screen::Overview => overview::view(app),
         Screen::Library => library::view(app),
         Screen::Drives => drives::view(app),
+        Screen::Games => games::view(app),
         Screen::Problems => problems::view(app),
         Screen::Activity => activity::view(app),
         Screen::Settings => settings::view(app),
@@ -37,17 +39,20 @@ pub fn view(app: &App) -> Element<'_, Message> {
 fn sidebar(app: &App) -> Element<'_, Message> {
     let mut nav = column![text("Media Organizer").size(18), Space::new().height(16)].spacing(4);
     for s in Screen::ALL {
+        if s == Screen::Library && !app.has_media() {
+            continue;
+        }
+        if s == Screen::Games && !app.has_games() {
+            continue;
+        }
         let mut label = row![text(s.label())].spacing(8).align_y(Alignment::Center);
-        if s == Screen::Problems
-            && let Some(n) = app
-                .status
-                .as_ref()
-                .map(|st| st.problem_count)
-                .filter(|n| *n > 0)
-        {
-            label = label
-                .push(Space::new().width(Fill))
-                .push(text(n.to_string()).size(12));
+        if s == Screen::Problems {
+            let n = app.total_problem_count();
+            if n > 0 {
+                label = label
+                    .push(Space::new().width(Fill))
+                    .push(text(n.to_string()).size(12));
+            }
         }
         nav = nav.push(
             button(label.width(Fill))
@@ -57,32 +62,34 @@ fn sidebar(app: &App) -> Element<'_, Message> {
                 .on_press(Message::Navigate(s)),
         );
     }
-    let (dot, state) = match &app.status {
-        Some(st) if st.scanning => (color(0xe0a43a), "Scanning…".to_string()),
-        Some(st) if st.watching => (color(0x3fb37f), "Watching live".to_string()),
-        Some(_) => (color(0x9ca3af), "Connected".to_string()),
-        None => (color(0xe5534b), "Not connected".to_string()),
-    };
-    let footer = column![
-        row![text("●").color(dot).size(12), text(state).size(13)]
+    let mut footer = column![].spacing(4);
+    for m in &app.machines {
+        let (dot, state) = match &m.status {
+            Some(st) if st.scanning => (color(0xe0a43a), "Scanning…".to_string()),
+            Some(st) if st.watching => (color(0x3fb37f), "Watching live".to_string()),
+            Some(_) => (color(0x9ca3af), "Connected".to_string()),
+            None if m.offline_since.is_some() => (color(0xe5534b), "Offline".to_string()),
+            None => (color(0x9ca3af), "Connecting…".to_string()),
+        };
+        footer = footer.push(
+            row![
+                text("●").color(dot).size(11),
+                text(format!("{}: {state}", m.config.name)).size(12),
+            ]
             .spacing(6)
             .align_y(Alignment::Center),
-        text(
-            app.client
-                .as_ref()
-                .map(|c| c.base().to_string())
-                .unwrap_or_default()
-        )
-        .size(11)
-        .style(text::secondary),
-        text(match &app.status {
-            Some(s) => format!("service {} · app {}", s.version, env!("CARGO_PKG_VERSION")),
-            None => format!("app {}", env!("CARGO_PKG_VERSION")),
-        })
-        .size(11)
-        .style(text::secondary),
-    ]
-    .spacing(4);
+        );
+    }
+    if let Some(m) = app.machines.first() {
+        footer = footer.push(
+            text(match &m.status {
+                Some(s) => format!("service {} · app {}", s.version, env!("CARGO_PKG_VERSION")),
+                None => format!("app {}", env!("CARGO_PKG_VERSION")),
+            })
+            .size(11)
+            .style(text::secondary),
+        );
+    }
     container(column![nav, Space::new().height(Fill), footer].height(Fill))
         .width(200)
         .height(Fill)

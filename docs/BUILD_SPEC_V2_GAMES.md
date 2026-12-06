@@ -144,7 +144,7 @@ CREATE INDEX idx_games_title ON games(title_key);
 CREATE INDEX idx_games_system ON games(system);
 ```
 
-`drives` is reused for the gaming PC's disks (system/home SSD, games SSD, external ROM drive), detected the v1 way—except when `roles.games = true`, drive detection also includes the filesystem backing `games.users` home folders and any mount holding a Steam library, `rom_roots`, or `loose_roots`, so `disk_id` is populated for games installed under `/home`. `GET /games/covers/{id}` serves the file at `cover_path` read-only (or caches a resized copy in `<data_dir>/covers/`).
+`drives` is reused for the gaming PC's disks (system/home SSD, games SSD, external ROM drive), detected the v1 way—except when `roles.games = true`, drive detection also includes the filesystem backing `games.users` home folders (including Fedora Btrfs `/home` subvolumes) and any mount holding a Steam library, `rom_roots`, or `loose_roots`, so `disk_id` is populated for games installed under `/home`. `~/` in `loose_roots` and Faugus prefixes expands against each user in `games.users`. `GET /games/covers/{id}` serves the file at `cover_path` read-only (or caches a resized copy in `<data_dir>/covers/`).
 
 ### 3.7 Games checks (added to `problems`)
 
@@ -154,7 +154,8 @@ CREATE INDEX idx_games_system ON games(system);
 | `game_broken` | A launcher, playlist or gamelist entry whose install folder or file is missing. |
 | `orphan_prefix` | Steam `compatdata/<appid>` or unused Faugus prefix in `~/Faugus/` with no matching installed game, with its size. |
 | `rom_unknown` | ROM whose system can't be determined. |
-| `game_big_unplayed` | (Report only, off by default) installs over 20 GB never played or not played in a year. |
+
+`game_big_unplayed` (installs over 20 GB never played or not played in a year) is report-only, off by default, and toggled via a query flag on `GET /reports/games-inventory` (e.g. `?big_unplayed=true`).
 
 In `problems`, games rows use `title_id = "g-" + title_key` (or `NULL` for `orphan_prefix` and `rom_unknown`), and `fingerprint = blake3(kind + title_id + sorted subject)` where the subject is `source:source_id` or the offending `install_path`/`prefix_path`.
 
@@ -167,7 +168,7 @@ In `problems`, games rows use `title_id = "g-" + title_key` (or `NULL` for `orph
 | `GET /games/shelves` | Counts and total size per source and per system. |
 | `GET /games/storage` | Per disk: used/total and bytes by source. |
 | `GET /games/covers/{id}` | Cached cover image, if a launcher had one. |
-| `GET /reports/games-inventory?format=csv\|html` | Full games inventory report. |
+| `GET /reports/games-inventory?format=csv\|html&big_unplayed=false` | Full games inventory report (optionally includes installs > 20 GB unplayed/stale). |
 
 Existing `/problems`, `/activity`, `/scan`, `/settings`, `/drives` work unchanged on the gaming PC.
 

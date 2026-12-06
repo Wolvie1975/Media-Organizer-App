@@ -9,6 +9,7 @@ use anyhow::{Result, anyhow};
 use mediaorg_api::Settings;
 use mediaorg_core::{Catalog, ParseRules};
 
+use crate::config::RolesConfig;
 use crate::platform::MountProbe;
 
 pub type Shared = Arc<AppState>;
@@ -18,6 +19,7 @@ pub struct AppState {
     settings: RwLock<Settings>,
     pub settings_path: PathBuf,
     pub token: String,
+    pub roles: RolesConfig,
     pub started: Instant,
     pub probe: Arc<dyn MountProbe>,
     /// Held for the length of a full scan, so scans never overlap.
@@ -39,11 +41,30 @@ impl AppState {
         token: String,
         probe: Arc<dyn MountProbe>,
     ) -> Shared {
+        Self::new_with_roles(
+            catalog,
+            settings,
+            settings_path,
+            token,
+            RolesConfig::default(),
+            probe,
+        )
+    }
+
+    pub fn new_with_roles(
+        catalog: Catalog,
+        settings: Settings,
+        settings_path: PathBuf,
+        token: String,
+        roles: RolesConfig,
+        probe: Arc<dyn MountProbe>,
+    ) -> Shared {
         Arc::new(Self {
             catalog: Mutex::new(catalog),
             settings: RwLock::new(settings),
             settings_path,
             token,
+            roles,
             started: Instant::now(),
             probe,
             scan_lock: tokio::sync::Mutex::new(()),

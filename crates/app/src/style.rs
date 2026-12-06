@@ -218,6 +218,8 @@ pub fn problem_color(kind: mediaorg_api::ProblemKind) -> Color {
         Naming => color!(0xb07cf0),
         OrphanSubtitle => color!(0x9ca3af),
         PlexUnmatched | PlexMissing => color!(0xf28c48),
+        GameDuplicate | GameBroken => color!(0xe0a43a),
+        OrphanPrefix | RomUnknown => color!(0xb07cf0),
     }
 }
 

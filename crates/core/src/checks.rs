@@ -11,7 +11,8 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
-use crate::model::{Drive, DriveRole, FileKind, FileRecord};
+use crate::catalog::GameRecord;
+use crate::model::{Drive, DriveRole, FileKind, FileRecord, GameKind};
 use crate::parser::{self, Area, ParseRules, VIDEO_EXTS};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -25,10 +26,14 @@ pub enum ProblemKind {
     OrphanSubtitle,
     PlexUnmatched,
     PlexMissing,
+    GameDuplicate,
+    GameBroken,
+    OrphanPrefix,
+    RomUnknown,
 }
 
 impl ProblemKind {
-    pub const ALL: [ProblemKind; 8] = [
+    pub const ALL: [ProblemKind; 12] = [
         ProblemKind::Duplicate,
         ProblemKind::SplitShow,
         ProblemKind::WrongDrive,
@@ -37,6 +42,10 @@ impl ProblemKind {
         ProblemKind::OrphanSubtitle,
         ProblemKind::PlexUnmatched,
         ProblemKind::PlexMissing,
+        ProblemKind::GameDuplicate,
+        ProblemKind::GameBroken,
+        ProblemKind::OrphanPrefix,
+        ProblemKind::RomUnknown,
     ];
 
     /// Kinds produced by [`run_checks`] (the Plex kinds come from the Plex sync).
@@ -49,6 +58,14 @@ impl ProblemKind {
         ProblemKind::OrphanSubtitle,
     ];
 
+    /// Kinds produced by [`run_game_checks`].
+    pub const GAMES: [ProblemKind; 4] = [
+        ProblemKind::GameDuplicate,
+        ProblemKind::GameBroken,
+        ProblemKind::OrphanPrefix,
+        ProblemKind::RomUnknown,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             ProblemKind::Duplicate => "duplicate",
@@ -59,6 +76,10 @@ impl ProblemKind {
             ProblemKind::OrphanSubtitle => "orphan_subtitle",
             ProblemKind::PlexUnmatched => "plex_unmatched",
             ProblemKind::PlexMissing => "plex_missing",
+            ProblemKind::GameDuplicate => "game_duplicate",
+            ProblemKind::GameBroken => "game_broken",
+            ProblemKind::OrphanPrefix => "orphan_prefix",
+            ProblemKind::RomUnknown => "rom_unknown",
         }
     }
 }
@@ -203,6 +224,152 @@ pub fn run_checks(files: &[FileRecord], drives: &[Drive], rules: &ParseRules) ->
     check_orphan_subtitles(files, &where_is, &mut out);
 
     // Fingerprints must be unique; keep the first of any repeat.
+    let mut seen = BTreeSet::new();
+    out.retain(|p| seen.insert(p.fingerprint.clone()));
+    out
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrokenGame {
+    pub source: String,
+    pub title: String,
+    pub title_key: String,
+    pub install_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrphanPrefix {
+    pub source: String,
+    pub prefix_path: String,
+    pub size_bytes: i64,
+}
+
+/// Run the v2 games checks over catalogued games, broken entries, and orphan prefixes.
+pub fn run_game_checks(
+    games: &[GameRecord],
+    broken: &[BrokenGame],
+    orphan_prefixes: &[OrphanPrefix],
+) -> Vec<ProblemDraft> {
+    let mut out = Vec::new();
+
+    // 1. game_duplicate (PC: same title_key across >= 2 installs; ROM: same title_key + system + region)
+    let mut pc_by_key: BTreeMap<&str, Vec<&GameRecord>> = BTreeMap::new();
+    let mut rom_by_key: BTreeMap<(&str, &str, &str), Vec<&GameRecord>> = BTreeMap::new();
+    for g in games {
+        if g.title_key.is_empty() {
+            continue;
+        }
+        match g.kind {
+            GameKind::Pc => pc_by_key.entry(g.title_key.as_str()).or_default().push(g),
+            GameKind::Emulated => {
+                let sys = g.system.as_deref().unwrap_or("unknown");
+                let reg = g.region.as_deref().unwrap_or("");
+                rom_by_key
+                    .entry((g.title_key.as_str(), sys, reg))
+                    .or_default()
+                    .push(g);
+            }
+        }
+    }
+
+    for (key, group) in pc_by_key {
+        if group.len() < 2 {
+            continue;
+        }
+        let mut subject: Vec<String> = group
+            .iter()
+            .map(|g| format!("{}:{}", g.source.as_str(), g.source_id))
+            .collect();
+        subject.sort();
+        let places: Vec<String> = group
+            .iter()
+            .map(|g| format!("{} ({})", g.source.label(), g.install_path))
+            .collect();
+        let title_id = format!("g-{key}");
+        out.push(ProblemDraft::new(
+            ProblemKind::GameDuplicate,
+            Some(&title_id),
+            &subject,
+            format!("{} is installed in {} places: {}", group[0].title, group.len(), places.join("; ")),
+            Vec::new(),
+        ));
+    }
+
+    for ((key, sys, reg), group) in rom_by_key {
+        if group.len() < 2 {
+            continue;
+        }
+        let mut subject: Vec<String> = group
+            .iter()
+            .map(|g| format!("{}:{}", g.source.as_str(), g.source_id))
+            .collect();
+        subject.sort();
+        let paths: Vec<&str> = group.iter().map(|g| g.install_path.as_str()).collect();
+        let reg_note = if reg.is_empty() {
+            String::new()
+        } else {
+            format!(" ({reg})")
+        };
+        let title_id = format!("g-{key}");
+        out.push(ProblemDraft::new(
+            ProblemKind::GameDuplicate,
+            Some(&title_id),
+            &subject,
+            format!(
+                "{}{reg_note} [{sys}] appears in {} ROM locations: {}",
+                group[0].title,
+                group.len(),
+                paths.join("; ")
+            ),
+            Vec::new(),
+        ));
+    }
+
+    // 2. rom_unknown
+    for g in games {
+        if g.kind == GameKind::Emulated
+            && matches!(g.system.as_deref(), None | Some("unknown"))
+        {
+            out.push(ProblemDraft::new(
+                ProblemKind::RomUnknown,
+                None,
+                &[g.install_path.clone()],
+                format!("Unknown ROM system for {}", g.install_path),
+                Vec::new(),
+            ));
+        }
+    }
+
+    // 3. game_broken
+    for b in broken {
+        let tid = (!b.title_key.is_empty()).then(|| format!("g-{}", b.title_key));
+        out.push(ProblemDraft::new(
+            ProblemKind::GameBroken,
+            tid.as_deref(),
+            &[b.install_path.clone()],
+            format!(
+                "{}: {} points to missing path {}",
+                b.source, b.title, b.install_path
+            ),
+            Vec::new(),
+        ));
+    }
+
+    // 4. orphan_prefix
+    for o in orphan_prefixes {
+        let mib = o.size_bytes / (1024 * 1024);
+        out.push(ProblemDraft::new(
+            ProblemKind::OrphanPrefix,
+            None,
+            &[o.prefix_path.clone()],
+            format!(
+                "Leftover {} prefix ({} MiB) with no installed game: {}",
+                o.source, mib, o.prefix_path
+            ),
+            Vec::new(),
+        ));
+    }
+
     let mut seen = BTreeSet::new();
     out.retain(|p| seen.insert(p.fingerprint.clone()));
     out

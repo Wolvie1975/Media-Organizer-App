@@ -17,6 +17,7 @@ pub struct Settings {
     pub plex: PlexSettings,
     pub open_folder: OpenFolderSettings,
     pub reports: ReportSettings,
+    pub games: GamesSettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +103,45 @@ pub struct ActivitySettings {
 impl Default for ActivitySettings {
     fn default() -> Self {
         Self { keep_days: 90 }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GamesSettings {
+    /// Home usernames to read launchers from; detected on first start.
+    pub users: Vec<String>,
+    pub steam: bool,
+    pub heroic: bool,
+    pub faugus: bool,
+    pub retroarch: bool,
+    pub esde: bool,
+    /// Folders whose immediate subfolders are named after emulated systems.
+    pub rom_roots: Vec<String>,
+    /// Folders whose immediate subfolders with an executable are standalone games.
+    pub loose_roots: Vec<String>,
+    /// Glob patterns to skip (tools, Proton runtimes, etc.).
+    pub ignore: Vec<String>,
+}
+
+impl Default for GamesSettings {
+    fn default() -> Self {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect();
+        Self {
+            users: Vec::new(),
+            steam: true,
+            heroic: true,
+            faugus: true,
+            retroarch: true,
+            esde: true,
+            rom_roots: Vec::new(),
+            loose_roots: s(&["~/Games"]),
+            ignore: s(&[
+                "**/Proton*",
+                "**/Steamworks Shared",
+                "**/SteamLinuxRuntime*",
+            ]),
+        }
     }
 }
 

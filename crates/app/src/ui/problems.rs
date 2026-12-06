@@ -5,13 +5,22 @@ use std::fmt;
 
 use iced::widget::{Space, button, checkbox, column, pick_list, row, scrollable, text};
 use iced::{Alignment, Element, Fill};
-use mediaorg_api::{ProblemKind, ProblemList, ReportFormat, ReportKind};
+use mediaorg_api::{ProblemKind, ReportFormat, ReportKind};
 
 use super::{badge, card, empty, heading};
-use crate::app::{App, Message, Screen};
+use crate::app::{App, MergedProblem, Message, Screen};
 use crate::{format, style};
 
 const PER_PAGE: usize = 50;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MachineChoice(Option<usize>, String);
+
+impl fmt::Display for MachineChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.1)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct KindChoice(Option<ProblemKind>);
@@ -31,12 +40,33 @@ pub fn view(app: &App) -> Element<'_, Message> {
             Message::ProblemKindFilter(c.0)
         })
         .width(220),
-        checkbox(ui.show_dismissed)
-            .label("Show dismissed")
-            .on_toggle(Message::ShowDismissed),
     ]
     .spacing(16)
     .align_y(Alignment::Center);
+
+    if app.machines.len() > 1 {
+        let mut mchoices = vec![MachineChoice(None, "All machines".into())];
+        for (i, m) in app.machines.iter().enumerate() {
+            mchoices.push(MachineChoice(Some(i), m.config.name.clone()));
+        }
+        let selected = mchoices
+            .iter()
+            .find(|c| c.0 == ui.machine)
+            .cloned()
+            .unwrap_or_else(|| MachineChoice(None, "All machines".into()));
+        controls = controls.push(
+            pick_list(mchoices, Some(selected), |c: MachineChoice| {
+                Message::ProblemMachineFilter(c.0)
+            })
+            .width(160),
+        );
+    }
+
+    controls = controls.push(
+        checkbox(ui.show_dismissed)
+            .label("Show dismissed")
+            .on_toggle(Message::ShowDismissed),
+    );
 
     if ui.kind.is_some() {
         controls = controls.push(
@@ -68,19 +98,26 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 ))),
         );
 
-    let body: Element<'_, Message> = match &app.problems {
-        None => empty("Loading…"),
-        Some(list) => match ui.kind {
-            None => summary_view(app, list),
-            Some(kind) => detail_view(app, list, kind),
-        },
+    let any_loaded = app.machines.iter().any(|m| m.problems.is_some());
+    let merged = app.merged_problems();
+    let body: Element<'_, Message> = if !any_loaded {
+        empty("Loading…")
+    } else {
+        match ui.kind {
+            None => summary_view(app, &merged),
+            Some(kind) => detail_view(app, &merged, kind),
+        }
     };
 
-    let total = app
-        .problems
-        .as_ref()
-        .map(|p| p.counts.iter().map(|c| c.count).sum::<i64>())
-        .unwrap_or(0);
+    let total: i64 = app
+        .machines
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| ui.machine.is_none_or(|f| f == *idx))
+        .filter_map(|(_, m)| m.problems.as_ref())
+        .flat_map(|p| &p.counts)
+        .map(|c| c.count)
+        .sum();
     column![
         row![
             heading("Problems"),
@@ -96,11 +133,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-fn summary_view<'a>(app: &'a App, list: &'a ProblemList) -> Element<'a, Message> {
+fn summary_view<'a>(app: &'a App, items: &[MergedProblem<'a>]) -> Element<'a, Message> {
     let mut rows_data: Vec<(ProblemKind, usize)> = ProblemKind::ALL
         .into_iter()
         .map(|k| {
-            let n = list.items.iter().filter(|p| p.kind == k).count();
+            let n = items.iter().filter(|mp| mp.problem.kind == k).count();
             (k, n)
         })
         .filter(|(_, n)| *n > 0)
@@ -178,8 +215,16 @@ fn summary_view<'a>(app: &'a App, list: &'a ProblemList) -> Element<'a, Message>
     scrollable(rows).height(Fill).into()
 }
 
-fn detail_view<'a>(app: &'a App, list: &'a ProblemList, kind: ProblemKind) -> Element<'a, Message> {
-    let items: Vec<_> = list.items.iter().filter(|p| p.kind == kind).collect();
+fn detail_view<'a>(
+    app: &'a App,
+    merged: &[MergedProblem<'a>],
+    kind: ProblemKind,
+) -> Element<'a, Message> {
+    let items: Vec<MergedProblem<'a>> = merged
+        .iter()
+        .copied()
+        .filter(|mp| mp.problem.kind == kind)
+        .collect();
     if items.is_empty() {
         return empty("No problems of this kind.");
     }
@@ -188,9 +233,11 @@ fn detail_view<'a>(app: &'a App, list: &'a ProblemList, kind: ProblemKind) -> El
     let page = app.problems_ui.page.clamp(1, pages);
     let start = (page as usize - 1) * PER_PAGE;
     let end = (start + PER_PAGE).min(items.len());
+    let show_machine = app.machines.len() > 1;
 
     let mut rows = column![].spacing(6);
-    for p in &items[start..end] {
+    for mp in &items[start..end] {
+        let p = mp.problem;
         let mut actions = row![].spacing(6);
         if let Some(id) = &p.title_id {
             actions = actions.push(
@@ -203,16 +250,22 @@ fn detail_view<'a>(app: &'a App, list: &'a ProblemList, kind: ProblemKind) -> El
             actions = actions.push(
                 button(text("Dismiss").size(12))
                     .style(button::text)
-                    .on_press(Message::Dismiss(p.id)),
+                    .on_press(Message::Dismiss(mp.machine_idx, p.id)),
             );
         } else {
             actions = actions.push(text("dismissed").size(12).style(text::secondary));
+        }
+        let mut badges = row![badge(format::problem_kind(p.kind), style::problem_color(p.kind))]
+            .spacing(6)
+            .align_y(Alignment::Center);
+        if show_machine {
+            badges = badges.push(badge(mp.machine_name, super::color(0x6b7280)));
         }
         rows = rows.push(
             card(
                 row![
                     column![
-                        badge(format::problem_kind(p.kind), style::problem_color(p.kind)),
+                        badges,
                         text(p.title.clone().unwrap_or_default()).size(14),
                     ]
                     .spacing(4)
@@ -280,6 +333,18 @@ fn kind_guidance(kind: ProblemKind) -> &'static str {
         }
         ProblemKind::PlexMissing => {
             "Entries Plex still lists whose file is missing from disk. Refresh/empty trash in Plex or check path."
+        }
+        ProblemKind::GameDuplicate => {
+            "Game installed from multiple PC sources or same ROM title/system/region in two places."
+        }
+        ProblemKind::GameBroken => {
+            "Launcher, playlist, or gamelist entry whose install folder or ROM file is missing."
+        }
+        ProblemKind::OrphanPrefix => {
+            "Leftover Steam Proton or Faugus Wine prefix with no matching installed game."
+        }
+        ProblemKind::RomUnknown => {
+            "ROM whose system could not be determined from its folder name or file extension."
         }
     }
 }

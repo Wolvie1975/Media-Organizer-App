@@ -64,6 +64,10 @@ pub fn problem_kind(k: ProblemKind) -> &'static str {
         ProblemKind::OrphanSubtitle => "Orphan subtitle",
         ProblemKind::PlexUnmatched => "Not in Plex",
         ProblemKind::PlexMissing => "Missing from disk",
+        ProblemKind::GameDuplicate => "Duplicate game",
+        ProblemKind::GameBroken => "Broken game entry",
+        ProblemKind::OrphanPrefix => "Orphan prefix",
+        ProblemKind::RomUnknown => "Unknown ROM",
     }
 }
 

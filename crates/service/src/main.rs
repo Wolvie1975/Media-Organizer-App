@@ -51,11 +51,12 @@ async fn main() -> Result<()> {
         .with_context(|| format!("creating {}", boot.data_dir.display()))?;
     let catalog = Catalog::open(boot.catalog_path()).context("opening catalog")?;
     let settings = config::load_settings(&boot.settings_path())?;
-    let state = AppState::new(
+    let state = AppState::new_with_roles(
         catalog,
         settings,
         boot.settings_path(),
         boot.api.token.clone(),
+        boot.roles,
         platform::default_probe(),
     );
 

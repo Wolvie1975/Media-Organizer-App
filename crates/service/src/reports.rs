@@ -77,6 +77,10 @@ fn kind_label(k: ProblemKind) -> &'static str {
         ProblemKind::OrphanSubtitle => "Orphan subtitle",
         ProblemKind::PlexUnmatched => "Not in Plex",
         ProblemKind::PlexMissing => "Missing from disk",
+        ProblemKind::GameDuplicate => "Duplicate game",
+        ProblemKind::GameBroken => "Broken game entry",
+        ProblemKind::OrphanPrefix => "Orphan prefix",
+        ProblemKind::RomUnknown => "Unknown ROM",
     }
 }
 
@@ -275,6 +279,96 @@ fn load(state: &AppState, include_dismissed: bool) -> Result<Data> {
 
 fn generated() -> String {
     format!("Generated {}", Local::now().format("%Y-%m-%d %H:%M"))
+}
+
+pub fn build_games_inventory(state: &AppState, big_unplayed: bool) -> Result<Report> {
+    let games = state.db(|c| c.all_games())?;
+    let total_bytes: i64 = games.iter().filter_map(|g| g.size_bytes).sum();
+    let one_year_ago = chrono::Utc::now().timestamp() - 365 * 86_400;
+    const TWENTY_GB: i64 = 20 * 1024 * 1024 * 1024;
+
+    let mut rows = Vec::new();
+    let mut big_rows = Vec::new();
+    for g in &games {
+        let size_str = g.size_bytes.map(human_bytes).unwrap_or_default();
+        let bytes_str = g.size_bytes.map(|b| b.to_string()).unwrap_or_default();
+        let sys = g.system.as_deref().unwrap_or("");
+        let reg = g.region.as_deref().unwrap_or("");
+        let runner = g.runner.as_deref().unwrap_or("");
+        let prefix = g.prefix_path.as_deref().unwrap_or("");
+        let playtime = g
+            .playtime_min
+            .map(|m| format!("{m} min"))
+            .unwrap_or_default();
+        let last_played = g
+            .last_played
+            .and_then(|ts| chrono::DateTime::from_timestamp(ts, 0))
+            .map(|dt| dt.format("%Y-%m-%d").to_string())
+            .unwrap_or_default();
+        rows.push(vec![
+            g.title.clone(),
+            g.source.label().to_string(),
+            g.kind.as_str().to_string(),
+            sys.to_string(),
+            reg.to_string(),
+            runner.to_string(),
+            size_str.clone(),
+            bytes_str.clone(),
+            playtime,
+            last_played.clone(),
+            g.install_path.clone(),
+            prefix.to_string(),
+        ]);
+
+        if big_unplayed
+            && g.size_bytes.unwrap_or(0) > TWENTY_GB
+            && g.last_played.is_none_or(|ts| ts < one_year_ago)
+        {
+            big_rows.push(vec![
+                g.title.clone(),
+                g.source.label().to_string(),
+                size_str,
+                bytes_str,
+                last_played,
+                g.install_path.clone(),
+            ]);
+        }
+    }
+
+    let mut tables = vec![Table {
+        heading: Some("Games".into()),
+        columns: vec![
+            "Title",
+            "Source",
+            "Kind",
+            "System",
+            "Region",
+            "Runner",
+            "Size",
+            "Bytes",
+            "Playtime",
+            "Last played",
+            "Location",
+            "Prefix",
+        ],
+        rows,
+    }];
+    if big_unplayed {
+        tables.push(Table {
+            heading: Some("Large unplayed (> 20 GB, never played or > 1 year)".into()),
+            columns: vec!["Title", "Source", "Size", "Bytes", "Last played", "Location"],
+            rows: big_rows,
+        });
+    }
+
+    Ok(Report {
+        title: "Games inventory".into(),
+        summary: vec![
+            generated(),
+            format!("{} games · {}", games.len(), human_bytes(total_bytes)),
+        ],
+        tables,
+    })
 }
 
 pub fn build(

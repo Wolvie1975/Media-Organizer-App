@@ -85,6 +85,111 @@ impl FromStr for DriveRole {
     }
 }
 
+/// Where a game was discovered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GameSource {
+    Steam,
+    HeroicEpic,
+    HeroicGog,
+    HeroicAmazon,
+    Faugus,
+    Rom,
+    Loose,
+}
+
+impl GameSource {
+    pub const ALL: [GameSource; 7] = [
+        GameSource::Steam,
+        GameSource::HeroicEpic,
+        GameSource::HeroicGog,
+        GameSource::HeroicAmazon,
+        GameSource::Faugus,
+        GameSource::Rom,
+        GameSource::Loose,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GameSource::Steam => "steam",
+            GameSource::HeroicEpic => "heroic-epic",
+            GameSource::HeroicGog => "heroic-gog",
+            GameSource::HeroicAmazon => "heroic-amazon",
+            GameSource::Faugus => "faugus",
+            GameSource::Rom => "rom",
+            GameSource::Loose => "loose",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            GameSource::Steam => "Steam",
+            GameSource::HeroicEpic => "Heroic (Epic)",
+            GameSource::HeroicGog => "Heroic (GOG)",
+            GameSource::HeroicAmazon => "Heroic (Amazon)",
+            GameSource::Faugus => "Faugus",
+            GameSource::Rom => "ROM",
+            GameSource::Loose => "Loose",
+        }
+    }
+}
+
+impl fmt::Display for GameSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for GameSource {
+    type Err = Error;
+    fn from_str(s: &str) -> Result<Self, Error> {
+        match s {
+            "steam" => Ok(GameSource::Steam),
+            "heroic-epic" => Ok(GameSource::HeroicEpic),
+            "heroic-gog" => Ok(GameSource::HeroicGog),
+            "heroic-amazon" => Ok(GameSource::HeroicAmazon),
+            "faugus" => Ok(GameSource::Faugus),
+            "rom" => Ok(GameSource::Rom),
+            "loose" => Ok(GameSource::Loose),
+            other => Err(Error::InvalidValue(format!("game source {other:?}"))),
+        }
+    }
+}
+
+/// Whether a game is a PC install or an emulated ROM/image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GameKind {
+    Pc,
+    Emulated,
+}
+
+impl GameKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GameKind::Pc => "pc",
+            GameKind::Emulated => "emulated",
+        }
+    }
+}
+
+impl fmt::Display for GameKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for GameKind {
+    type Err = Error;
+    fn from_str(s: &str) -> Result<Self, Error> {
+        match s {
+            "pc" => Ok(GameKind::Pc),
+            "emulated" => Ok(GameKind::Emulated),
+            other => Err(Error::InvalidValue(format!("game kind {other:?}"))),
+        }
+    }
+}
+
 /// A media drive as stored in the catalog.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Drive {

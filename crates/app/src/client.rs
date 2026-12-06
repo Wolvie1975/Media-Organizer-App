@@ -4,7 +4,8 @@
 use std::time::Duration;
 
 use mediaorg_api::{
-    ActivityEntry, DriveCandidate, DriveInfo, PathMapSuggestion, PlexStatus, PlexTestRequest,
+    ActivityEntry, DriveCandidate, DriveInfo, GameDetail, GameKind, GamePage, GameShelves,
+    GameSort, GameSource, GameStorage, PathMapSuggestion, PlexStatus, PlexTestRequest,
     PlexTestResult, PlexTokenRequest, ProblemKind, ProblemList, ReportFormat, ReportKind,
     ScanStarted, Settings, Status, TitleDetail, TitleKind, TitlePage,
 };
@@ -40,6 +41,27 @@ pub struct TitlesQuery {
     pub problems: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub initial: Option<String>,
+    pub page: u32,
+    pub per_page: u32,
+}
+
+/// Games query, mirrors `GET /games`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct GamesQuery {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub q: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<GameSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<GameKind>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub problems: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sort: Option<GameSort>,
     pub page: u32,
     pub per_page: u32,
 }
@@ -268,6 +290,38 @@ impl Client {
             code => Err(format!("poster: the service answered {code}")),
         }
     }
+
+    pub async fn games(self, q: GamesQuery) -> Res<GamePage> {
+        let req = self.http.get(format!("{}/games", self.base)).query(&q);
+        self.send(req).await
+    }
+
+    pub async fn game_detail(self, id: i64) -> Res<GameDetail> {
+        self.get(&format!("/games/{id}")).await
+    }
+
+    pub async fn games_shelves(self) -> Res<GameShelves> {
+        self.get("/games/shelves").await
+    }
+
+    pub async fn games_storage(self) -> Res<GameStorage> {
+        self.get("/games/storage").await
+    }
+
+    pub async fn game_cover(self, id: i64) -> Res<Option<Vec<u8>>> {
+        let res = self
+            .http
+            .get(format!("{}/games/covers/{id}", self.base))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .map_err(describe)?;
+        match res.status().as_u16() {
+            200 => Ok(Some(res.bytes().await.map_err(describe)?.to_vec())),
+            404 => Ok(None),
+            code => Err(format!("cover: the service answered {code}")),
+        }
+    }
 }
 
 /// `attachment; filename="x.csv"` -> `x.csv` (path parts removed).
@@ -350,5 +404,28 @@ mod tests {
             .url()
             .to_string();
         assert_eq!(url, "http://x/titles?q=alien&page=2&per_page=60");
+    }
+
+    #[test]
+    fn games_query_string() {
+        let q = GamesQuery {
+            q: Some("hades".into()),
+            source: Some(GameSource::Steam),
+            sort: Some(GameSort::Size),
+            page: 1,
+            per_page: 60,
+            ..Default::default()
+        };
+        let url = reqwest::Client::new()
+            .get("http://x/games")
+            .query(&q)
+            .build()
+            .unwrap()
+            .url()
+            .to_string();
+        assert_eq!(
+            url,
+            "http://x/games?q=hades&source=steam&sort=size&page=1&per_page=60"
+        );
     }
 }

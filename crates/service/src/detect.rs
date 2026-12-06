@@ -192,6 +192,59 @@ pub fn detect(
     out
 }
 
+/// Detect the filesystems backing `paths` (used for `roles.games`, including
+/// `/home` and Fedora Btrfs subvolumes where `fs_root` is `/home`).
+pub fn detect_mounts_for_paths(
+    mounts: &[Mount],
+    paths: &[std::path::PathBuf],
+    uuid_of: impl Fn(&str) -> Option<String>,
+) -> Vec<DriveSetting> {
+    let mut out = Vec::new();
+    let mut seen_roots = std::collections::HashSet::new();
+    for p in paths {
+        let s = p.to_string_lossy();
+        let Some(m) = mounts
+            .iter()
+            .filter(|m| DATA_FS.contains(&m.fstype.as_str()))
+            .filter(|m| {
+                let mp = m.mount_point.trim_end_matches('/');
+                mp.is_empty()
+                    || s.as_ref() == m.mount_point
+                    || s.starts_with(&format!("{mp}/"))
+            })
+            .max_by_key(|m| m.mount_point.len())
+        else {
+            continue;
+        };
+        if !seen_roots.insert(m.mount_point.clone()) {
+            continue;
+        }
+        let base_label = if m.mount_point == "/" {
+            "root".to_string()
+        } else {
+            Path::new(&m.mount_point)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("disk")
+                .to_string()
+        };
+        let mut label = base_label.clone();
+        let mut n = 2;
+        while out.iter().any(|d: &DriveSetting| d.label == label) {
+            label = format!("{base_label}{n}");
+            n += 1;
+        }
+        out.push(DriveSetting {
+            label,
+            root: m.mount_point.clone(),
+            uuid: uuid_of(&m.source),
+            role: DriveRole::Mixed,
+            removable: m.mount_point.starts_with("/run/media/"),
+        });
+    }
+    out
+}
+
 /// Add new candidates to the settings as `driveN`. Returns the labels added.
 pub fn add_candidates(settings: &mut Settings, candidates: &[DriveCandidate]) -> Vec<String> {
     let mut added = Vec::new();

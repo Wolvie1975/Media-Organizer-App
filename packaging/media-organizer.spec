@@ -3,7 +3,7 @@
 Name:           media-organizer
 Version:        %{?_version}%{!?_version:0.1.0}
 Release:        1%{?dist}
-Summary:        Catalog media drives (read-only) and inspect Plex libraries
+Summary:        Catalog media drives and PC/emulated games (read-only)
 
 License:        MIT
 URL:            https://github.com/Wolvie1975/Media-Organizer-App
@@ -32,6 +32,7 @@ the mediaorg desktop application.
 %install
 install -D -m 0755 bin/mediaorgd %{buildroot}%{_bindir}/mediaorgd
 install -D -m 0755 bin/mediaorg  %{buildroot}%{_bindir}/mediaorg
+install -D -m 0755 packaging/mediaorg-setup %{buildroot}%{_bindir}/mediaorg-setup
 
 sed 's|ExecStart=/usr/local/bin/mediaorgd|ExecStart=%{_bindir}/mediaorgd|' \
     packaging/mediaorgd.service > mediaorgd.service.rpm
@@ -96,6 +97,7 @@ sysctl -q -p %{_sysctldir}/90-mediaorg.conf >/dev/null 2>&1 || :
 %files
 %{_bindir}/mediaorgd
 %{_bindir}/mediaorg
+%{_bindir}/mediaorg-setup
 %{_unitdir}/mediaorgd.service
 %{_sysctldir}/90-mediaorg.conf
 %{_sysusersdir}/mediaorg.conf
@@ -107,5 +109,8 @@ sysctl -q -p %{_sysctldir}/90-mediaorg.conf >/dev/null 2>&1 || :
 %dir %attr(0750,mediaorg,mediaorg) %{_sharedstatedir}/mediaorg/reports
 
 %changelog
+* Sun Dec 06 2026 Media Organizer <noreply@example.com> - 0.2.0-1
+- v2: Linux PC & emulated games scanner, multi-machine app, and mediaorg-setup helper
+
 * Sat Dec 05 2026 Media Organizer <noreply@example.com> - 0.1.0-1
 - Initial RPM package for mediaorgd and mediaorg
