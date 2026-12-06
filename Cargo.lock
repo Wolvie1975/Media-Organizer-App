@@ -2573,7 +2573,7 @@ dependencies = [
 
 [[package]]
 name = "mediaorg-api"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "mediaorg-core",
  "serde",
@@ -2582,7 +2582,7 @@ dependencies = [
 
 [[package]]
 name = "mediaorg-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "directories",
@@ -2598,7 +2598,7 @@ dependencies = [
 
 [[package]]
 name = "mediaorg-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "blake3",
  "regex",
@@ -2610,7 +2610,7 @@ dependencies = [
 
 [[package]]
 name = "mediaorg-service"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "axum",

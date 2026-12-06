@@ -109,6 +109,9 @@ sysctl -q -p %{_sysctldir}/90-mediaorg.conf >/dev/null 2>&1 || :
 %dir %attr(0750,mediaorg,mediaorg) %{_sharedstatedir}/mediaorg/reports
 
 %changelog
+* Sun Dec 06 2026 Media Organizer <noreply@example.com> - 0.2.1-1
+- Hide Plex and media library rules on games-only machines
+
 * Sun Dec 06 2026 Media Organizer <noreply@example.com> - 0.2.0-1
 - v2: Linux PC & emulated games scanner, multi-machine app, and mediaorg-setup helper
 

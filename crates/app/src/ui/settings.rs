@@ -283,23 +283,29 @@ pub fn view(app: &App) -> Element<'_, Message> {
     );
     col = col.push(card(service).width(Fill));
 
-    // Library rules.
-    col = col.push(
-        card(
-            column![
-                section("Library rules"),
-                field("Movie folders", text_input("Movies", &s.form.movie_dirs).on_input(|v| Message::Edit(Edit::MovieDirs(v))).padding(6)),
-                field("TV folders", text_input("TV Shows", &s.form.tv_dirs).on_input(|v| Message::Edit(Edit::TvDirs(v))).padding(6)),
-                field("File types", text_input("mkv, mp4, …", &s.form.extensions).on_input(|v| Message::Edit(Edit::Extensions(v))).padding(6)),
-                field("Ignore", text_input("**/Sample/**, …", &s.form.ignore).on_input(|v| Message::Edit(Edit::Ignore(v))).padding(6)),
-                hint("Comma-separated. Ignore patterns are globs matched against paths inside each drive."),
-            ]
-            .spacing(10),
-        )
-        .width(Fill),
-    );
+    let is_media = app
+        .settings_machine()
+        .is_none_or(|m| m.status.is_none() || m.has_capability(Capability::Media));
 
-    col = col.push(card(plex_section(app, draft)).width(Fill));
+    if is_media {
+        // Library rules.
+        col = col.push(
+            card(
+                column![
+                    section("Library rules"),
+                    field("Movie folders", text_input("Movies", &s.form.movie_dirs).on_input(|v| Message::Edit(Edit::MovieDirs(v))).padding(6)),
+                    field("TV folders", text_input("TV Shows", &s.form.tv_dirs).on_input(|v| Message::Edit(Edit::TvDirs(v))).padding(6)),
+                    field("File types", text_input("mkv, mp4, …", &s.form.extensions).on_input(|v| Message::Edit(Edit::Extensions(v))).padding(6)),
+                    field("Ignore", text_input("**/Sample/**, …", &s.form.ignore).on_input(|v| Message::Edit(Edit::Ignore(v))).padding(6)),
+                    hint("Comma-separated. Ignore patterns are globs matched against paths inside each drive."),
+                ]
+                .spacing(10),
+            )
+            .width(Fill),
+        );
+
+        col = col.push(card(plex_section(app, draft)).width(Fill));
+    }
 
     // Open folder mapping.
     let mut maps = column![

@@ -56,7 +56,7 @@ pub async fn run(state: Shared) {
 
         if last_plex.elapsed() >= PLEX_SYNC_EVERY {
             last_plex = std::time::Instant::now();
-            if state.settings().plex.enabled {
+            if state.roles.media && state.settings().plex.enabled {
                 let st = state.clone();
                 tokio::spawn(async move {
                     let _ = crate::plex::sync(st).await;

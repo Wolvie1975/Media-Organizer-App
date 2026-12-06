@@ -302,6 +302,8 @@ Start it from a terminal to see the error: `~/.local/bin/mediaorg`.
 
 ## Gaming PC (Fedora)
 
+> **No Plex needed:** On the gaming PC, skip all Plex setup steps above—Plex is only for the media server.
+
 To scan PC and emulated games on a second Fedora machine:
 
 1. **Install the RPM** (built with `packaging/build-rpm.sh`):
