@@ -13,7 +13,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let mut drives_col = column![].spacing(16).width(Fill);
     let all_drives = app.all_drives();
     let any_loaded = app.machines.iter().any(|m| m.drives.is_some());
-    if !any_loaded {
+    if app.machines.is_empty() {
+        drives_col = drives_col.push(empty("No machines configured yet. Add one in Settings → Machines."));
+    } else if !any_loaded {
         drives_col = drives_col.push(empty("Loading…"));
     } else if all_drives.is_empty() {
         drives_col = drives_col.push(empty("No drives configured. Add them in Settings."));

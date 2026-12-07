@@ -9,18 +9,36 @@ use crate::app::{App, Message};
 use crate::{format, style};
 
 pub fn view(app: &App) -> Element<'_, Message> {
-    let search = text_input("Find a movie or show…", &app.overview.search)
-        .on_input(Message::OverviewSearch)
-        .on_submit(Message::OverviewSubmit)
-        .padding(10)
-        .size(16);
-
-    let mut left = column![search].spacing(16).width(Fill);
-    if let Some(q) = &app.overview.quick {
-        left = left.push(quick_results(q));
+    let mut left = column![].spacing(16).width(Fill);
+    if app.has_media() {
+        let search = text_input("Find a movie or show…", &app.overview.search)
+            .on_input(Message::OverviewSearch)
+            .on_submit(Message::OverviewSubmit)
+            .padding(10)
+            .size(16);
+        left = left.push(search);
+        if let Some(q) = &app.overview.quick {
+            left = left.push(quick_results(q));
+        }
     }
 
-    if !app.machines.is_empty() {
+    if app.machines.is_empty() {
+        left = left.push(
+            card(
+                column![
+                    text("No machines configured yet.").size(15),
+                    text("Add your Plex server or gaming PC in Settings → Machines.")
+                        .size(13)
+                        .style(text::secondary),
+                    button(text("Open Settings").size(13))
+                        .on_press(Message::Navigate(crate::app::Screen::Settings)),
+                ]
+                .spacing(8),
+            )
+            .padding(16)
+            .width(Fill),
+        );
+    } else {
         left = left.push(section("Machines"));
         let mut mcards = row![].spacing(16);
         for m in &app.machines {
@@ -90,7 +108,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
     left = left.push(section("Drives"));
     let all_drives = app.all_drives();
     let any_loaded = app.machines.iter().any(|m| m.drives.is_some());
-    if !any_loaded {
+    if app.machines.is_empty() {
+        left = left.push(empty("No machines configured yet."));
+    } else if !any_loaded {
         left = left.push(empty("Loading…"));
     } else if all_drives.is_empty() {
         left = left.push(empty("No drives yet. Add them in Settings → Drives."));

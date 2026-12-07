@@ -109,6 +109,9 @@ sysctl -q -p %{_sysctldir}/90-mediaorg.conf >/dev/null 2>&1 || :
 %dir %attr(0750,mediaorg,mediaorg) %{_sharedstatedir}/mediaorg/reports
 
 %changelog
+* Sun Dec 06 2026 Media Organizer <noreply@example.com> - 0.2.4-1
+- Show clear empty-machine prompt on Overview/Drives and hide media search on games-only setups
+
 * Sun Dec 06 2026 Media Organizer <noreply@example.com> - 0.2.3-1
 - Detect gaming PC drives (/home, Steam libraries, ROM roots, external mounts)
 
