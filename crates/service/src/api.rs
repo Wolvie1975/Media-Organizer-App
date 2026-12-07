@@ -252,12 +252,23 @@ async fn drives(State(state): State<Shared>) -> ApiResult<Vec<DriveInfo>> {
 
 async fn detect_drives(State(state): State<Shared>) -> ApiResult<Vec<DriveCandidate>> {
     let settings = state.settings();
+    let media = state.roles.media;
+    let games = state.roles.games;
     let found = blocking(move || {
-        Ok(detect::detect(
-            &platform::read_mounts(),
-            &settings,
-            platform::uuid_of_device,
-        ))
+        let mounts = platform::read_mounts();
+        let mut out = if media {
+            detect::detect(&mounts, &settings, platform::uuid_of_device)
+        } else {
+            Vec::new()
+        };
+        if games {
+            for c in crate::games::detect_game_candidates(&mounts, &settings, platform::uuid_of_device) {
+                if !out.iter().any(|x| x.root == c.root) {
+                    out.push(c);
+                }
+            }
+        }
+        Ok(out)
     })
     .await?;
     Ok(Json(found))

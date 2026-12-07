@@ -197,15 +197,20 @@ pub fn view(app: &App) -> Element<'_, Message> {
     );
     if let Some(cands) = &s.candidates {
         if cands.is_empty() {
-            drives = drives.push(hint("No media drives found among the mounts (detection only works on the Linux server)."));
+            drives = drives.push(hint("No drives found among the mounts (detection only works on the Linux server)."));
         }
         for (i, c) in cands.iter().enumerate() {
+            let sampled = if c.video_files_sampled > 0 {
+                format!(" · {} videos sampled", c.video_files_sampled)
+            } else {
+                String::new()
+            };
             let what = format!(
-                "{} · {} · suggested {} · {} videos sampled{}",
+                "{} · {} · suggested {}{}{}",
                 c.root,
                 c.fstype,
                 format::role(c.suggested_role),
-                c.video_files_sampled,
+                sampled,
                 c.known_label
                     .as_deref()
                     .map(|l| format!(" · already {l}"))

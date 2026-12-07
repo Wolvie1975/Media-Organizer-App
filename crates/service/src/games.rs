@@ -257,7 +257,12 @@ pub fn first_start_detection(state: &AppState) -> Result<()> {
         let homes = resolve_user_homes(&settings.games.users);
         let rom_roots = expand_roots(&settings.games.rom_roots, &homes);
         let loose_roots = expand_roots(&settings.games.loose_roots, &homes);
-        let mut target_paths: Vec<PathBuf> = homes;
+        let mut target_paths: Vec<PathBuf> = homes.clone();
+        for h in &homes {
+            for s in steam::steam_roots(h) {
+                target_paths.extend(steam::read_library_folders(&s));
+            }
+        }
         target_paths.extend(rom_roots);
         target_paths.extend(loose_roots);
 
@@ -285,6 +290,71 @@ pub fn first_start_detection(state: &AppState) -> Result<()> {
         );
     }
     Ok(())
+}
+
+pub fn detect_game_candidates(
+    mounts: &[crate::platform::Mount],
+    settings: &mediaorg_api::Settings,
+    uuid_of: impl Fn(&str) -> Option<String>,
+) -> Vec<mediaorg_api::DriveCandidate> {
+    let mut users = settings.games.users.clone();
+    if users.is_empty() {
+        users = detect_launcher_users(Path::new("/home"));
+    }
+    let homes = resolve_user_homes(&users);
+    let mut target_paths: Vec<PathBuf> = homes.clone();
+    for h in &homes {
+        for s in steam::steam_roots(h) {
+            target_paths.extend(steam::read_library_folders(&s));
+        }
+    }
+    target_paths.extend(expand_roots(&settings.games.rom_roots, &homes));
+    target_paths.extend(expand_roots(&settings.games.loose_roots, &homes));
+
+    let mut drives = crate::detect::detect_mounts_for_paths(mounts, &target_paths, &uuid_of);
+    // Also include any mounted non-system data drives (e.g. external /run/media or /mnt drives).
+    for m in crate::detect::candidate_mounts(mounts) {
+        if !drives.iter().any(|d| d.root == m.mount_point) {
+            let label = Path::new(&m.mount_point)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("drive")
+                .to_string();
+            drives.push(mediaorg_api::settings::DriveSetting {
+                label,
+                root: m.mount_point.clone(),
+                uuid: uuid_of(&m.source),
+                role: mediaorg_api::DriveRole::Mixed,
+                removable: m.mount_point.starts_with("/run/media/"),
+            });
+        }
+    }
+
+    drives
+        .into_iter()
+        .map(|d| {
+            let fstype = mounts
+                .iter()
+                .find(|m| m.mount_point == d.root)
+                .map(|m| m.fstype.clone())
+                .unwrap_or_default();
+            let known_label = settings
+                .drives
+                .iter()
+                .find(|k| (d.uuid.is_some() && k.uuid == d.uuid) || k.root == d.root)
+                .map(|k| k.label.clone());
+            mediaorg_api::DriveCandidate {
+                root: d.root,
+                uuid: d.uuid,
+                fstype,
+                suggested_role: d.role,
+                movie_dirs: Vec::new(),
+                tv_dirs: Vec::new(),
+                video_files_sampled: 0,
+                known_label,
+            }
+        })
+        .collect()
 }
 
 pub fn detect_launcher_users(home_root: &Path) -> Vec<String> {

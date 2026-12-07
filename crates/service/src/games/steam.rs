@@ -184,7 +184,7 @@ fn is_steam_tool(name: &str, installdir: &str, ignore: &GlobSet) -> bool {
     ignore.is_match(name) || ignore.is_match(installdir)
 }
 
-fn read_library_folders(steam_dir: &Path) -> Vec<PathBuf> {
+pub fn read_library_folders(steam_dir: &Path) -> Vec<PathBuf> {
     let path = steam_dir.join("steamapps/libraryfolders.vdf");
     let Ok(text) = std::fs::read_to_string(&path) else {
         return Vec::new();
