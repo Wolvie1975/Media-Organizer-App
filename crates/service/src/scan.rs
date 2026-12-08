@@ -15,7 +15,7 @@ use mediaorg_api::settings::{DriveSetting, LibrarySettings};
 use mediaorg_core::catalog::NewDrive;
 use mediaorg_core::checks::{ProblemKind, needs_hash, run_checks};
 use mediaorg_core::parser::{ParseRules, parse_path};
-use mediaorg_core::{Drive, NewFile, Scanner};
+use mediaorg_core::{Drive, NewFile};
 use walkdir::WalkDir;
 
 use crate::platform::MountState;
@@ -318,25 +318,6 @@ fn apply_full(
     })
 }
 
-pub struct MediaScanner;
-
-impl mediaorg_core::Scanner<AppState> for MediaScanner {
-    fn name(&self) -> &'static str {
-        "media"
-    }
-
-    fn scan(&self, ctx: &AppState) -> mediaorg_core::Result<mediaorg_core::ScanOutput> {
-        let counts = scan_media_blocking(ctx)
-            .map_err(|e| mediaorg_core::Error::Scan(format!("{e:#}")))?;
-        Ok(mediaorg_core::ScanOutput {
-            files: counts.files,
-            added: counts.added,
-            changed: counts.changed,
-            removed: counts.removed,
-        })
-    }
-}
-
 /// Full scan of every mounted drive, then problem refresh. Waits if a scan
 /// is already running.
 pub async fn full_scan(state: Shared) -> Result<()> {
@@ -352,7 +333,7 @@ pub async fn full_scan(state: Shared) -> Result<()> {
         state.log("error", &format!("full scan failed: {e:#}"));
     }
     drop(_guard);
-    if result.is_ok() && state.roles.media && state.settings().plex.enabled {
+    if result.is_ok() && state.settings().plex.enabled {
         let st = state.clone();
         tokio::spawn(async move {
             let _ = crate::plex::sync(st).await;
@@ -362,25 +343,10 @@ pub async fn full_scan(state: Shared) -> Result<()> {
 }
 
 fn full_scan_blocking(state: &AppState) -> Result<()> {
-    if state.roles.media {
-        MediaScanner
-            .scan(state)
-            .map_err(|e| anyhow::anyhow!("{e:#}"))?;
-    }
-    if state.roles.games {
-        crate::games::GamesScanner
-            .scan(state)
-            .map_err(|e| anyhow::anyhow!("{e:#}"))?;
-    }
-    Ok(())
-}
-
-fn scan_media_blocking(state: &AppState) -> Result<ScanCounts> {
     let settings = state.settings();
     let filter = Filter::new(&settings.library)?;
     let rules = state.rules();
     let drives = sync_drives(state)?;
-    let mut total = ScanCounts::default();
     let mut mount_changed = false;
     for (setting, drive) in &drives {
         let was_mounted = drive.mounted;
@@ -417,12 +383,8 @@ fn scan_media_blocking(state: &AppState) -> Result<ScanCounts> {
             continue;
         }
         let counts = apply_full(state, drive.id, &entries, &rules, &started)?;
-        total.files += counts.files;
-        total.added += counts.added;
-        total.changed += counts.changed;
-        total.removed += counts.removed;
-        if let Some((total_bytes, free)) = crate::platform::space(Path::new(&root)) {
-            state.db(|c| c.set_drive_space(drive.id, total_bytes, free))?;
+        if let Some((total, free)) = crate::platform::space(Path::new(&root)) {
+            state.db(|c| c.set_drive_space(drive.id, total, free))?;
         }
         state.log(
             "scan",
@@ -440,8 +402,7 @@ fn scan_media_blocking(state: &AppState) -> Result<ScanCounts> {
     if mount_changed {
         state.watch_restart.notify_one();
     }
-    refresh_problems(state)?;
-    Ok(total)
+    refresh_problems(state)
 }
 
 /// Apply live changes for `paths` (absolute paths from the watcher).

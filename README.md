@@ -1,23 +1,19 @@
 # Media Organizer
 
-Shows where every movie, TV episode, PC game, and emulated ROM lives across
-your Fedora Plex server and gaming PC, what fills each disk, and what needs
-attention: duplicates, shows split across drives, missing episodes, names Plex
-may misread, leftover Proton/Wine prefixes, broken entries, and unknown ROMs.
+Shows where every movie and TV episode lives across the drives of a Fedora
+Plex server, what fills each drive, and what needs attention: duplicates,
+shows split across drives, missing episodes, names Plex may misread, and
+files Plex hasn't matched.
 
-**View and report only:** it never moves, renames or deletes media or game files.
-The service runs with read-only access to the drives and launcher folders, and
-systemd enforces it.
+**View and report only:** it never moves, renames or deletes media files.
+The service runs with read-only access to the drives, and systemd enforces it.
 
-- `mediaorgd`: a background service on each machine (`[roles]` controls whether
-  it scans `media`, `games`, or both). It catalogs everything in SQLite,
-  watches for changes, and serves a small HTTP API.
-- `mediaorg`: the desktop app (iced). It connects to one or both machines
-  through their APIs, on the same PC or over the home network.
+- `mediaorgd`: a background service on the server. It catalogs the drives in
+  SQLite, watches them for changes, reads Plex, and serves a small HTTP API.
+- `mediaorg`: the desktop app (iced). It reads everything through that API,
+  on the server or from another PC on the home network.
 
-The full design is in [docs/BUILD_SPEC.md](docs/BUILD_SPEC.md) and
-[docs/BUILD_SPEC_V2_GAMES.md](docs/BUILD_SPEC_V2_GAMES.md). For day-to-day usage on
-both machines, see [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
+The full design is in [docs/BUILD_SPEC.md](docs/BUILD_SPEC.md).
 
 ## Install on the server (Fedora)
 

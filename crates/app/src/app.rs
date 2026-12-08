@@ -7,14 +7,13 @@ use iced::widget::image;
 use iced::{Subscription, Task, Theme};
 use mediaorg_api::settings::{DriveSetting, FolderMap, PathMap};
 use mediaorg_api::{
-    ActivityEntry, Capability, DriveCandidate, DriveInfo, DriveRole, GameDetail, GameKind,
-    GamePage, GameShelves, GameSort, GameSource, GameStorage, PathMapSuggestion, PlexStatus,
-    PlexTestRequest, PlexTestResult, ProblemInfo, ProblemKind, ProblemList, ReportFormat,
-    ReportKind, Settings, Status, TitleDetail, TitleKind, TitlePage,
+    ActivityEntry, DriveCandidate, DriveInfo, DriveRole, PathMapSuggestion, PlexStatus,
+    PlexTestRequest, PlexTestResult, ProblemKind, ProblemList, ReportFormat, ReportKind, Settings,
+    Status, TitleDetail, TitleKind, TitlePage,
 };
 
-use crate::client::{Client, Download, GamesQuery, Res, TitlesQuery};
-use crate::config::{self, AppConfig, MachineConfig, ThemeChoice, default_machine_name};
+use crate::client::{Client, Download, Res, TitlesQuery};
+use crate::config::{self, AppConfig, ThemeChoice};
 use crate::{style, ui};
 
 pub const PER_PAGE: u32 = 60;
@@ -25,18 +24,16 @@ pub enum Screen {
     Overview,
     Library,
     Drives,
-    Games,
     Problems,
     Activity,
     Settings,
 }
 
 impl Screen {
-    pub const ALL: [Screen; 7] = [
+    pub const ALL: [Screen; 6] = [
         Screen::Overview,
         Screen::Library,
         Screen::Drives,
-        Screen::Games,
         Screen::Problems,
         Screen::Activity,
         Screen::Settings,
@@ -47,49 +44,11 @@ impl Screen {
             Screen::Overview => "Overview",
             Screen::Library => "Library",
             Screen::Drives => "Drives",
-            Screen::Games => "Games",
             Screen::Problems => "Problems",
             Screen::Activity => "Activity",
             Screen::Settings => "Settings",
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum GamesTab {
-    #[default]
-    Library,
-    Shelves,
-    Storage,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum GamesFilter {
-    #[default]
-    All,
-    Pc,
-    Emulated,
-    Source(GameSource),
-    Problems,
-}
-
-#[derive(Debug, Default)]
-pub struct GamesUi {
-    pub tab: GamesTab,
-    pub search: String,
-    pub filter: GamesFilter,
-    pub system: Option<String>,
-    pub initial: Option<String>,
-    pub sort: GameSort,
-    pub page: u32,
-    pub result: Option<GamePage>,
-    pub loading: bool,
-    seq: u64,
-    pub shelves: Option<GameShelves>,
-    pub storage: Option<GameStorage>,
-    pub storage_result: Option<GamePage>,
-    pub detail: Option<GameDetail>,
-    pub detail_loading: Option<i64>,
 }
 
 /// Library filter chips.
@@ -126,67 +85,8 @@ pub struct Overview {
     seq: u64,
 }
 
-#[derive(Debug, Clone)]
-pub struct MachineState {
-    pub config: MachineConfig,
-    pub client: Client,
-    pub status: Option<Status>,
-    pub drives: Option<Vec<DriveInfo>>,
-    pub problems: Option<ProblemList>,
-    pub activity: Option<Vec<ActivityEntry>>,
-    pub last_contact: Option<String>,
-    pub offline_since: Option<String>,
-    pub testing: bool,
-    pub test_result: Option<Res<Status>>,
-}
-
-impl MachineState {
-    pub fn from_config(config: MachineConfig) -> Self {
-        let client = Client::new(&config.server, &config.token);
-        Self {
-            config,
-            client,
-            status: None,
-            drives: None,
-            problems: None,
-            activity: None,
-            last_contact: None,
-            offline_since: None,
-            testing: false,
-            test_result: None,
-        }
-    }
-
-    pub fn has_capability(&self, cap: Capability) -> bool {
-        self.status
-            .as_ref()
-            .is_some_and(|s| s.capabilities.contains(&cap))
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct MachineForm {
-    pub name: String,
-    pub server: String,
-    pub token: String,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct MergedProblem<'a> {
-    pub machine_idx: usize,
-    pub machine_name: &'a str,
-    pub problem: &'a ProblemInfo,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct MergedActivity<'a> {
-    pub machine_name: &'a str,
-    pub entry: &'a ActivityEntry,
-}
-
 #[derive(Debug)]
 pub struct Problems {
-    pub machine: Option<usize>,
     pub kind: Option<ProblemKind>,
     pub show_dismissed: bool,
     pub page: u32,
@@ -195,7 +95,6 @@ pub struct Problems {
 impl Default for Problems {
     fn default() -> Self {
         Self {
-            machine: None,
             kind: None,
             show_dismissed: false,
             page: 1,
@@ -244,12 +143,9 @@ pub struct SettingsScreen {
     pub candidates: Option<Vec<DriveCandidate>>,
     pub saving: bool,
     pub note: Option<String>,
-    /// Setup fields (first launch).
+    /// Connection fields (app side).
     pub server: String,
     pub token: String,
-    /// New machine form in Settings > Machines.
-    pub new_machine: MachineForm,
-    pub machines_note: Option<String>,
     pub plex: PlexUi,
 }
 
@@ -292,25 +188,24 @@ impl SettingsScreen {
 
 pub struct App {
     pub config: AppConfig,
-    pub machines: Vec<MachineState>,
-    pub active_settings_machine: usize,
-    pub activity_machine: Option<usize>,
+    pub client: Option<Client>,
     /// First launch: ask for address and token.
     pub setup: bool,
     pub connecting: bool,
     pub screen: Screen,
     pub error: Option<String>,
+    pub status: Option<Status>,
+    pub drives: Option<Vec<DriveInfo>>,
     /// Drive opened from an Overview card; highlighted on the Drives screen.
     pub drive_focus: Option<String>,
+    pub problems: Option<ProblemList>,
+    pub activity: Option<Vec<ActivityEntry>>,
     pub overview: Overview,
     pub library: Library,
-    pub games_ui: GamesUi,
     pub problems_ui: Problems,
     pub settings: SettingsScreen,
     /// Posters by title id: `None` while loading or when there is none.
     pub posters: HashMap<String, Option<image::Handle>>,
-    /// Game covers by game id: `None` while loading or when there is none.
-    pub game_covers: HashMap<i64, Option<image::Handle>>,
     pub export: ExportState,
 }
 
@@ -330,29 +225,16 @@ pub enum Message {
     /// Open the Drives screen with this drive highlighted.
     OpenDrive(String),
     DismissError,
-    // connection / machines
+    // connection
     ServerChanged(String),
     TokenChanged(String),
     Connect,
-    SkipSetup,
     Connected(Res<Status>),
-    SelectSettingsMachine(usize),
-    MachineNameChanged(usize, String),
-    MachineServerChanged(usize, String),
-    MachineTokenChanged(usize, String),
-    TestMachine(usize),
-    MachineTested(usize, Res<Status>),
-    RemoveMachine(usize),
-    NewMachineName(String),
-    NewMachineServer(String),
-    NewMachineToken(String),
-    AddMachine,
-    SaveMachines,
     // data
-    StatusLoaded(usize, Res<Status>),
-    DrivesLoaded(usize, Res<Vec<DriveInfo>>),
-    ProblemsLoaded(usize, Res<ProblemList>),
-    ActivityLoaded(usize, Res<Vec<ActivityEntry>>),
+    StatusLoaded(Res<Status>),
+    DrivesLoaded(Res<Vec<DriveInfo>>),
+    ProblemsLoaded(Res<ProblemList>),
+    ActivityLoaded(Res<Vec<ActivityEntry>>),
     // overview
     OverviewSearch(String),
     OverviewSubmit,
@@ -374,33 +256,13 @@ pub enum Message {
     CancelTrash,
     ConfirmTrash(String),
     Trashed(Res<()>),
-    // games
-    GamesTabSelected(GamesTab),
-    GamesSearch(String),
-    GamesFilterChanged(GamesFilter),
-    GamesSystemChanged(Option<String>),
-    GamesInitial(Option<String>),
-    GamesSortChanged(GameSort),
-    GamesPage(u32),
-    GamesLoaded(u64, Res<GamePage>),
-    GamesShelvesLoaded(Res<GameShelves>),
-    GamesStorageLoaded(Res<GameStorage>),
-    GamesStorageRowsLoaded(Res<GamePage>),
-    OpenGame(i64),
-    GameLoaded(Res<GameDetail>),
-    CloseGameDetail,
-    GameCoverLoaded(i64, Res<Option<image::Handle>>),
-    OpenGamesFolder(String),
-    JumpToGamesShelf(Option<GameSource>, Option<String>),
-    // problems & activity
-    ProblemMachineFilter(Option<usize>),
+    // problems
     ProblemKindFilter(Option<ProblemKind>),
     ProblemPage(u32),
     ShowDismissed(bool),
-    Dismiss(usize, i64),
+    Dismiss(i64),
     Dismissed(Res<()>),
     ShowProblemsOf(ProblemKind),
-    ActivityMachineFilter(Option<usize>),
     // settings
     SettingsLoaded(Res<Settings>),
     Edit(Edit),
@@ -465,51 +327,33 @@ pub enum Edit {
 impl App {
     pub fn boot() -> (Self, Task<Message>) {
         let saved = config::load();
-        let setup = saved.as_ref().is_none_or(|c| c.machine.is_empty());
+        let setup = saved.is_none();
         let config = saved.unwrap_or_default();
-        let machines: Vec<MachineState> = config
-            .machine
-            .iter()
-            .cloned()
-            .map(MachineState::from_config)
-            .collect();
-        let first_server = config
-            .machine
-            .first()
-            .map(|m| m.server.clone())
-            .unwrap_or_else(|| "http://localhost:8740".into());
-        let first_token = config
-            .machine
-            .first()
-            .map(|m| m.token.clone())
-            .unwrap_or_default();
+        let client = (!setup).then(|| Client::new(&config.server, &config.token));
         let mut app = App {
             settings: SettingsScreen {
-                server: first_server,
-                token: first_token,
+                server: config.server.clone(),
+                token: config.token.clone(),
                 ..Default::default()
             },
             config,
-            machines,
-            active_settings_machine: 0,
-            activity_machine: None,
+            client,
             setup,
             connecting: false,
             screen: Screen::Overview,
             error: None,
+            status: None,
+            drives: None,
             drive_focus: None,
+            problems: None,
+            activity: None,
             overview: Overview::default(),
             library: Library {
                 page: 1,
                 ..Default::default()
             },
-            games_ui: GamesUi {
-                page: 1,
-                ..Default::default()
-            },
             problems_ui: Problems::default(),
             posters: HashMap::new(),
-            game_covers: HashMap::new(),
             export: ExportState::default(),
         };
         // Development aid: open a given screen (and title) at launch, e.g.
@@ -537,7 +381,7 @@ impl App {
     }
 
     pub fn title(&self) -> String {
-        format!("Media Organizer v{}", env!("CARGO_PKG_VERSION"))
+        "Media Organizer".into()
     }
 
     pub fn theme(&self) -> Theme {
@@ -548,7 +392,7 @@ impl App {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        if !self.machines.is_empty() && !self.setup {
+        if self.client.is_some() && !self.setup {
             iced::time::every(REFRESH).map(|_| Message::Tick)
         } else {
             Subscription::none()
@@ -559,190 +403,12 @@ impl App {
         ui::view(self)
     }
 
-    pub fn media_machine(&self) -> Option<&MachineState> {
-        self.machines
-            .iter()
-            .find(|m| m.has_capability(Capability::Media))
-            .or_else(|| {
-                self.machines
-                    .iter()
-                    .find(|m| m.status.is_none())
-            })
-    }
-
-    pub fn games_machine(&self) -> Option<&MachineState> {
-        self.machines
-            .iter()
-            .find(|m| m.has_capability(Capability::Games))
-    }
-
-    pub fn has_media(&self) -> bool {
-        self.machines
-            .iter()
-            .any(|m| m.has_capability(Capability::Media) || m.status.is_none())
-    }
-
-    pub fn has_games(&self) -> bool {
-        self.machines
-            .iter()
-            .any(|m| m.has_capability(Capability::Games))
-    }
-
-    pub fn settings_machine(&self) -> Option<&MachineState> {
-        self.machines
-            .get(self.active_settings_machine)
-            .or_else(|| self.machines.first())
-    }
-
-    pub fn total_problem_count(&self) -> i64 {
-        self.machines
-            .iter()
-            .map(|m| {
-                m.status
-                    .as_ref()
-                    .map(|s| s.problem_count)
-                    .or_else(|| {
-                        m.problems
-                            .as_ref()
-                            .map(|p| p.counts.iter().map(|c| c.count).sum())
-                    })
-                    .unwrap_or(0)
-            })
-            .sum()
-    }
-
-    pub fn all_drives(&self) -> Vec<(&str, &DriveInfo)> {
-        self.machines
-            .iter()
-            .flat_map(|m| {
-                m.drives
-                    .iter()
-                    .flatten()
-                    .map(move |d| (m.config.name.as_str(), d))
-            })
-            .collect()
-    }
-
-    pub fn merged_problems(&self) -> Vec<MergedProblem<'_>> {
-        let mut out = Vec::new();
-        for (idx, m) in self.machines.iter().enumerate() {
-            if let Some(filter) = self.problems_ui.machine
-                && filter != idx
-            {
-                continue;
-            }
-            if let Some(list) = &m.problems {
-                for p in &list.items {
-                    out.push(MergedProblem {
-                        machine_idx: idx,
-                        machine_name: m.config.name.as_str(),
-                        problem: p,
-                    });
-                }
-            }
-        }
-        out
-    }
-
-    pub fn merged_activity(&self) -> Vec<MergedActivity<'_>> {
-        let mut out = Vec::new();
-        for (idx, m) in self.machines.iter().enumerate() {
-            if let Some(filter) = self.activity_machine
-                && filter != idx
-            {
-                continue;
-            }
-            if let Some(entries) = &m.activity {
-                for e in entries {
-                    out.push(MergedActivity {
-                        machine_name: m.config.name.as_str(),
-                        entry: e,
-                    });
-                }
-            }
-        }
-        out.sort_by(|a, b| b.entry.at.cmp(&a.entry.at));
-        out
-    }
-
     fn client(&self) -> Option<Client> {
-        self.media_machine().map(|m| m.client.clone())
-    }
-
-    fn games_client(&self) -> Option<Client> {
-        self.games_machine().map(|m| m.client.clone())
-    }
-
-    pub fn games_query(&self) -> GamesQuery {
-        let g = &self.games_ui;
-        let mut q = GamesQuery {
-            q: Some(g.search.trim().to_string()).filter(|s| !s.is_empty()),
-            system: g.system.clone(),
-            initial: g.initial.clone(),
-            sort: Some(g.sort),
-            page: g.page.max(1),
-            per_page: PER_PAGE,
-            ..Default::default()
-        };
-        match g.filter {
-            GamesFilter::All => {}
-            GamesFilter::Pc => q.kind = Some(GameKind::Pc),
-            GamesFilter::Emulated => q.kind = Some(GameKind::Emulated),
-            GamesFilter::Source(s) => q.source = Some(s),
-            GamesFilter::Problems => q.problems = true,
-        }
-        q
-    }
-
-    fn load_games(&mut self) -> Task<Message> {
-        let Some(c) = self.games_client() else {
-            return Task::none();
-        };
-        self.games_ui.seq += 1;
-        self.games_ui.loading = true;
-        let seq = self.games_ui.seq;
-        Task::perform(c.games(self.games_query()), move |r| {
-            Message::GamesLoaded(seq, r)
-        })
-    }
-
-    fn load_games_storage_rows(&self) -> Task<Message> {
-        let Some(c) = self.games_client() else {
-            return Task::none();
-        };
-        let q = GamesQuery {
-            q: Some(self.games_ui.search.trim().to_string()).filter(|s| !s.is_empty()),
-            sort: Some(self.games_ui.sort),
-            page: 1,
-            per_page: 500,
-            ..Default::default()
-        };
-        Task::perform(c.games(q), Message::GamesStorageRowsLoaded)
-    }
-
-    fn load_game_covers(&mut self, ids: &[i64]) -> Task<Message> {
-        let Some(c) = self.games_client() else {
-            return Task::none();
-        };
-        let mut tasks = Vec::new();
-        for &id in ids {
-            if self.game_covers.contains_key(&id) {
-                continue;
-            }
-            self.game_covers.insert(id, None);
-            tasks.push(Task::perform(c.clone().game_cover(id), move |r| {
-                Message::GameCoverLoaded(id, r.map(|b| b.map(image::Handle::from_bytes)))
-            }));
-        }
-        Task::batch(tasks)
-    }
-
-    fn settings_client(&self) -> Option<Client> {
-        self.settings_machine().map(|m| m.client.clone())
+        self.client.clone()
     }
 
     fn load_settings(&self) -> Task<Message> {
-        match self.settings_client() {
+        match self.client() {
             Some(c) => Task::perform(c.settings(), Message::SettingsLoaded),
             None => Task::none(),
         }
@@ -780,98 +446,56 @@ impl App {
     }
 
     fn load_problems(&self) -> Task<Message> {
-        let show = self.problems_ui.show_dismissed;
-        Task::batch(self.machines.iter().enumerate().map(|(idx, m)| {
-            Task::perform(m.client.clone().problems(None, show), move |r| {
-                Message::ProblemsLoaded(idx, r)
-            })
-        }))
+        match self.client() {
+            Some(c) => Task::perform(
+                c.problems(None, self.problems_ui.show_dismissed),
+                Message::ProblemsLoaded,
+            ),
+            None => Task::none(),
+        }
     }
 
     /// Reload what the current screen shows.
     fn refresh(&mut self) -> Task<Message> {
-        if self.machines.is_empty() {
+        let Some(c) = self.client() else {
             return Task::none();
-        }
-        let mut tasks: Vec<Task<Message>> = self
-            .machines
-            .iter()
-            .enumerate()
-            .map(|(idx, m)| {
-                Task::perform(m.client.clone().status(), move |r| {
-                    Message::StatusLoaded(idx, r)
-                })
-            })
-            .collect();
+        };
+        let mut tasks = vec![Task::perform(c.clone().status(), Message::StatusLoaded)];
         match self.screen {
             Screen::Overview => {
-                for (idx, m) in self.machines.iter().enumerate() {
-                    tasks.push(Task::perform(m.client.clone().drives(), move |r| {
-                        Message::DrivesLoaded(idx, r)
-                    }));
-                }
+                tasks.push(Task::perform(c.clone().drives(), Message::DrivesLoaded));
                 tasks.push(self.load_problems());
             }
             Screen::Library => {
-                if let Some(idx) = self.machines.iter().position(|m| m.has_capability(Capability::Media) || m.status.is_none()) {
-                    let c = self.machines[idx].client.clone();
-                    tasks.push(Task::perform(c.drives(), move |r| Message::DrivesLoaded(idx, r)));
-                }
+                tasks.push(Task::perform(c.clone().drives(), Message::DrivesLoaded));
                 tasks.push(self.load_titles());
             }
             Screen::Drives => {
-                for (idx, m) in self.machines.iter().enumerate() {
-                    tasks.push(Task::perform(m.client.clone().drives(), move |r| {
-                        Message::DrivesLoaded(idx, r)
-                    }));
-                    tasks.push(Task::perform(m.client.clone().activity(10), move |r| {
-                        Message::ActivityLoaded(idx, r)
-                    }));
-                }
+                tasks.push(Task::perform(c.clone().drives(), Message::DrivesLoaded));
                 tasks.push(self.load_problems());
-            }
-            Screen::Games => {
-                if let Some(c) = self.games_client() {
-                    tasks.push(Task::perform(c.clone().games_shelves(), Message::GamesShelvesLoaded));
-                    match self.games_ui.tab {
-                        GamesTab::Library => tasks.push(self.load_games()),
-                        GamesTab::Shelves => {}
-                        GamesTab::Storage => {
-                            tasks.push(Task::perform(c.games_storage(), Message::GamesStorageLoaded));
-                            tasks.push(self.load_games_storage_rows());
-                            tasks.push(self.load_problems());
-                        }
-                    }
-                }
+                tasks.push(Task::perform(
+                    c.clone().activity(10),
+                    Message::ActivityLoaded,
+                ));
             }
             Screen::Problems => tasks.push(self.load_problems()),
-            Screen::Activity => {
-                for (idx, m) in self.machines.iter().enumerate() {
-                    tasks.push(Task::perform(m.client.clone().activity(300), move |r| {
-                        Message::ActivityLoaded(idx, r)
-                    }));
-                }
-            }
+            Screen::Activity => tasks.push(Task::perform(
+                c.clone().activity(300),
+                Message::ActivityLoaded,
+            )),
             Screen::Settings => {
-                let idx = self.active_settings_machine.min(self.machines.len().saturating_sub(1));
-                if let Some(m) = self.machines.get(idx) {
-                    let c = m.client.clone();
-                    tasks.push(Task::perform(c.clone().drives(), move |r| {
-                        Message::DrivesLoaded(idx, r)
-                    }));
-                    if m.has_capability(Capability::Media) {
-                        tasks.push(Task::perform(c.plex_status(), Message::PlexStatusLoaded));
-                    }
-                }
+                tasks.push(Task::perform(c.clone().drives(), Message::DrivesLoaded));
+                tasks.push(Task::perform(
+                    c.clone().plex_status(),
+                    Message::PlexStatusLoaded,
+                ));
             }
         }
         Task::batch(tasks)
     }
 
     fn plex_on(&self) -> bool {
-        self.media_machine()
-            .and_then(|m| m.status.as_ref())
-            .is_some_and(|s| s.plex.is_some())
+        self.status.as_ref().is_some_and(|s| s.plex.is_some())
     }
 
     /// Request posters not asked for yet (Plex on only).
@@ -934,36 +558,19 @@ impl App {
                 self.connecting = true;
                 Task::perform(c.status(), Message::Connected)
             }
-            Message::SkipSetup => {
-                self.setup = false;
-                self.screen = Screen::Settings;
-                self.error = None;
-                Task::none()
-            }
             Message::Connected(r) => {
                 self.connecting = false;
                 match r {
                     Ok(status) => {
-                        let server = self.settings.server.trim().to_string();
-                        let token = self.settings.token.trim().to_string();
-                        let mc = MachineConfig {
-                            name: default_machine_name(&server),
-                            server,
-                            token,
-                        };
-                        self.config.machine = vec![mc.clone()];
-                        self.config.server = None;
-                        self.config.token = None;
+                        self.config.server = self.settings.server.trim().to_string();
+                        self.config.token = self.settings.token.trim().to_string();
                         if let Err(e) = config::save(&self.config) {
                             self.fail(format!("connected, but could not save the app config: {e}"));
                         } else {
                             self.error = None;
                         }
-                        let mut ms = MachineState::from_config(mc);
-                        ms.status = Some(status);
-                        ms.last_contact = Some(now_rfc3339());
-                        self.machines = vec![ms];
-                        self.active_settings_machine = 0;
+                        self.client = Some(Client::new(&self.config.server, &self.config.token));
+                        self.status = Some(status);
                         self.setup = false;
                         self.library.result = None;
                         Task::batch([self.refresh(), self.load_settings()])
@@ -974,152 +581,31 @@ impl App {
                     }
                 }
             }
-            Message::SelectSettingsMachine(idx) => {
-                if idx < self.machines.len() {
-                    self.active_settings_machine = idx;
-                    self.settings.loaded = None;
-                    self.settings.draft = None;
-                    self.settings.candidates = None;
-                    self.settings.note = None;
-                    self.settings.plex = PlexUi::default();
-                    return Task::batch([self.load_settings(), self.refresh()]);
-                }
-                Task::none()
-            }
-            Message::MachineNameChanged(idx, name) => {
-                if let Some(m) = self.machines.get_mut(idx) {
-                    m.config.name = name;
-                }
-                Task::none()
-            }
-            Message::MachineServerChanged(idx, server) => {
-                if let Some(m) = self.machines.get_mut(idx) {
-                    m.config.server = server.clone();
-                    m.client = Client::new(server.trim(), m.config.token.trim());
-                }
-                Task::none()
-            }
-            Message::MachineTokenChanged(idx, token) => {
-                if let Some(m) = self.machines.get_mut(idx) {
-                    m.config.token = token.clone();
-                    m.client = Client::new(m.config.server.trim(), token.trim());
-                }
-                Task::none()
-            }
-            Message::TestMachine(idx) => {
-                if let Some(m) = self.machines.get_mut(idx) {
-                    m.testing = true;
-                    m.test_result = None;
-                    let c = Client::new(m.config.server.trim(), m.config.token.trim());
-                    return Task::perform(c.status(), move |r| Message::MachineTested(idx, r));
-                }
-                Task::none()
-            }
-            Message::MachineTested(idx, r) => {
-                if let Some(m) = self.machines.get_mut(idx) {
-                    m.testing = false;
-                    if let Ok(ref s) = r {
-                        m.status = Some(s.clone());
-                        m.last_contact = Some(now_rfc3339());
-                        m.offline_since = None;
-                    }
-                    m.test_result = Some(r);
-                }
-                Task::none()
-            }
-            Message::RemoveMachine(idx) => {
-                if self.machines.len() > 1 && idx < self.machines.len() {
-                    self.machines.remove(idx);
-                    if self.active_settings_machine >= self.machines.len() {
-                        self.active_settings_machine = 0;
-                    }
-                    self.config.machine = self.machines.iter().map(|m| m.config.clone()).collect();
-                    let _ = config::save(&self.config);
-                    self.settings.machines_note = Some("Machine removed.".into());
-                }
-                Task::none()
-            }
-            Message::NewMachineName(v) => {
-                self.settings.new_machine.name = v;
-                Task::none()
-            }
-            Message::NewMachineServer(v) => {
-                self.settings.new_machine.server = v;
-                Task::none()
-            }
-            Message::NewMachineToken(v) => {
-                self.settings.new_machine.token = v;
-                Task::none()
-            }
-            Message::AddMachine => {
-                let f = &self.settings.new_machine;
-                let server = f.server.trim().to_string();
-                let token = f.token.trim().to_string();
-                if server.is_empty() || token.is_empty() {
-                    self.settings.machines_note = Some("Enter both address and token.".into());
-                    return Task::none();
-                }
-                let name = if f.name.trim().is_empty() {
-                    default_machine_name(&server)
-                } else {
-                    f.name.trim().to_string()
-                };
-                let mc = MachineConfig { name, server, token };
-                self.machines.push(MachineState::from_config(mc));
-                self.settings.new_machine = MachineForm::default();
-                self.config.machine = self.machines.iter().map(|m| m.config.clone()).collect();
-                match config::save(&self.config) {
-                    Ok(()) => self.settings.machines_note = Some("Machine added and saved.".into()),
-                    Err(e) => self.settings.machines_note = Some(format!("Could not save: {e}")),
-                }
-                self.refresh()
-            }
-            Message::SaveMachines => {
-                for m in &mut self.machines {
-                    m.config.name = m.config.name.trim().to_string();
-                    m.config.server = m.config.server.trim().to_string();
-                    m.config.token = m.config.token.trim().to_string();
-                    m.client = Client::new(&m.config.server, &m.config.token);
-                }
-                self.config.machine = self.machines.iter().map(|m| m.config.clone()).collect();
-                match config::save(&self.config) {
-                    Ok(()) => self.settings.machines_note = Some("Machines saved.".into()),
-                    Err(e) => self.settings.machines_note = Some(format!("Could not save: {e}")),
-                }
-                self.refresh()
-            }
 
             // ----- data -----
-            Message::StatusLoaded(idx, r) => {
-                if let Some(m) = self.machines.get_mut(idx) {
-                    match r {
-                        Ok(s) => {
-                            let synced = |st: Option<&Status>| {
-                                st.and_then(|x| x.plex.as_ref())
-                                    .and_then(|p| p.last_sync.clone())
-                            };
-                            if synced(m.status.as_ref()) != synced(Some(&s)) {
-                                // A Plex sync finished: posters that were missing may exist now.
-                                self.posters.retain(|_, p| p.is_some());
-                            }
-                            m.status = Some(s);
-                            m.last_contact = Some(now_rfc3339());
-                            m.offline_since = None;
-                            if self
-                                .error
-                                .as_deref()
-                                .is_some_and(|e| e.starts_with("cannot reach"))
-                            {
-                                self.error = None;
-                            }
+            Message::StatusLoaded(r) => {
+                match r {
+                    Ok(s) => {
+                        let synced = |st: Option<&Status>| {
+                            st.and_then(|x| x.plex.as_ref())
+                                .and_then(|p| p.last_sync.clone())
+                        };
+                        if synced(self.status.as_ref()) != synced(Some(&s)) {
+                            // A Plex sync finished: posters that were missing may exist now.
+                            self.posters.retain(|_, p| p.is_some());
                         }
-                        Err(_) => {
-                            if m.offline_since.is_none() {
-                                m.offline_since =
-                                    m.last_contact.clone().or_else(|| Some(now_rfc3339()));
-                            }
-                            m.status = None;
+                        self.status = Some(s);
+                        if self
+                            .error
+                            .as_deref()
+                            .is_some_and(|e| e.starts_with("cannot reach"))
+                        {
+                            self.error = None;
                         }
+                    }
+                    Err(e) => {
+                        self.status = None;
+                        self.fail(e);
                     }
                 }
                 // The title list may have arrived before the status said Plex is on.
@@ -1131,42 +617,24 @@ impl App {
                     .collect();
                 self.load_posters(&ids)
             }
-            Message::DrivesLoaded(idx, r) => {
-                if let Some(m) = self.machines.get_mut(idx) {
-                    match r {
-                        Ok(d) => m.drives = Some(d),
-                        Err(e) => {
-                            if m.status.is_some() {
-                                self.fail(e);
-                            }
-                        }
-                    }
+            Message::DrivesLoaded(r) => {
+                match r {
+                    Ok(d) => self.drives = Some(d),
+                    Err(e) => self.fail(e),
                 }
                 Task::none()
             }
-            Message::ProblemsLoaded(idx, r) => {
-                if let Some(m) = self.machines.get_mut(idx) {
-                    match r {
-                        Ok(p) => m.problems = Some(p),
-                        Err(e) => {
-                            if m.status.is_some() {
-                                self.fail(e);
-                            }
-                        }
-                    }
+            Message::ProblemsLoaded(r) => {
+                match r {
+                    Ok(p) => self.problems = Some(p),
+                    Err(e) => self.fail(e),
                 }
                 Task::none()
             }
-            Message::ActivityLoaded(idx, r) => {
-                if let Some(m) = self.machines.get_mut(idx) {
-                    match r {
-                        Ok(a) => m.activity = Some(a),
-                        Err(e) => {
-                            if m.status.is_some() {
-                                self.fail(e);
-                            }
-                        }
-                    }
+            Message::ActivityLoaded(r) => {
+                match r {
+                    Ok(a) => self.activity = Some(a),
+                    Err(e) => self.fail(e),
                 }
                 Task::none()
             }
@@ -1333,9 +801,8 @@ impl App {
                     return Task::none();
                 }
                 let mut t = vec![self.load_problems(), self.load_titles()];
-                if let Some(idx) = self.machines.iter().position(|m| m.has_capability(Capability::Media) || m.status.is_none()) {
-                    let c = self.machines[idx].client.clone();
-                    t.push(Task::perform(c.clone().status(), move |r| Message::StatusLoaded(idx, r)));
+                if let Some(c) = self.client() {
+                    t.push(Task::perform(c.clone().status(), Message::StatusLoaded));
                     if let Some(d) = &self.library.detail {
                         t.push(Task::perform(
                             c.title(d.summary.title_id.clone()),
@@ -1346,148 +813,7 @@ impl App {
                 Task::batch(t)
             }
 
-            // ----- games -----
-            Message::GamesTabSelected(tab) => {
-                self.games_ui.tab = tab;
-                self.refresh()
-            }
-            Message::GamesSearch(s) => {
-                self.games_ui.search = s;
-                self.games_ui.page = 1;
-                if self.games_ui.tab == GamesTab::Storage {
-                    self.load_games_storage_rows()
-                } else {
-                    self.load_games()
-                }
-            }
-            Message::GamesFilterChanged(f) => {
-                self.games_ui.filter = f;
-                self.games_ui.page = 1;
-                self.load_games()
-            }
-            Message::GamesSystemChanged(sys) => {
-                self.games_ui.system = sys;
-                self.games_ui.page = 1;
-                self.load_games()
-            }
-            Message::GamesInitial(init) => {
-                self.games_ui.initial = init;
-                self.games_ui.page = 1;
-                self.load_games()
-            }
-            Message::GamesSortChanged(sort) => {
-                self.games_ui.sort = sort;
-                self.games_ui.page = 1;
-                if self.games_ui.tab == GamesTab::Storage {
-                    self.load_games_storage_rows()
-                } else {
-                    self.load_games()
-                }
-            }
-            Message::GamesPage(p) => {
-                self.games_ui.page = p.max(1);
-                self.load_games()
-            }
-            Message::GamesLoaded(seq, r) => {
-                if seq == self.games_ui.seq {
-                    self.games_ui.loading = false;
-                    match r {
-                        Ok(p) => {
-                            let ids: Vec<i64> =
-                                p.items.iter().filter(|g| g.has_cover).map(|g| g.id).collect();
-                            self.games_ui.result = Some(p);
-                            return self.load_game_covers(&ids);
-                        }
-                        Err(e) => self.fail(e),
-                    }
-                }
-                Task::none()
-            }
-            Message::GamesShelvesLoaded(r) => {
-                match r {
-                    Ok(s) => self.games_ui.shelves = Some(s),
-                    Err(e) => self.fail(e),
-                }
-                Task::none()
-            }
-            Message::GamesStorageLoaded(r) => {
-                match r {
-                    Ok(s) => self.games_ui.storage = Some(s),
-                    Err(e) => self.fail(e),
-                }
-                Task::none()
-            }
-            Message::GamesStorageRowsLoaded(r) => {
-                match r {
-                    Ok(p) => self.games_ui.storage_result = Some(p),
-                    Err(e) => self.fail(e),
-                }
-                Task::none()
-            }
-            Message::OpenGame(id) => {
-                let Some(c) = self.games_client() else {
-                    return Task::none();
-                };
-                self.games_ui.detail_loading = Some(id);
-                Task::perform(c.game_detail(id), Message::GameLoaded)
-            }
-            Message::GameLoaded(r) => {
-                self.games_ui.detail_loading = None;
-                match r {
-                    Ok(d) => {
-                        let ids: Vec<i64> = d
-                            .installs
-                            .iter()
-                            .filter(|i| i.has_cover)
-                            .map(|i| i.id)
-                            .collect();
-                        self.games_ui.detail = Some(d);
-                        return self.load_game_covers(&ids);
-                    }
-                    Err(e) => self.fail(e),
-                }
-                Task::none()
-            }
-            Message::CloseGameDetail => {
-                self.games_ui.detail = None;
-                Task::none()
-            }
-            Message::GameCoverLoaded(id, r) => {
-                if let Ok(Some(handle)) = r {
-                    self.game_covers.insert(id, Some(handle));
-                }
-                Task::none()
-            }
-            Message::OpenGamesFolder(path) => {
-                let target = if self.games_client().as_ref().is_some_and(Client::is_local) {
-                    Some(crate::format::parent(&path).to_string())
-                } else {
-                    self.folder_target(&path)
-                };
-                if let Some(t) = target
-                    && let Err(e) = open_in_file_manager(&t)
-                {
-                    self.fail(e);
-                }
-                Task::none()
-            }
-            Message::JumpToGamesShelf(source, system) => {
-                self.games_ui.tab = GamesTab::Library;
-                self.games_ui.filter = match source {
-                    Some(s) => GamesFilter::Source(s),
-                    None => GamesFilter::Emulated,
-                };
-                self.games_ui.system = system;
-                self.games_ui.page = 1;
-                self.load_games()
-            }
-
-            // ----- problems & activity -----
-            Message::ProblemMachineFilter(m) => {
-                self.problems_ui.machine = m;
-                self.problems_ui.page = 1;
-                Task::none()
-            }
+            // ----- problems -----
             Message::ProblemKindFilter(k) => {
                 self.problems_ui.kind = k;
                 self.problems_ui.page = 1;
@@ -1507,8 +833,8 @@ impl App {
                 self.problems_ui.page = 1;
                 self.update(Message::Navigate(Screen::Problems))
             }
-            Message::Dismiss(machine_idx, id) => match self.machines.get(machine_idx) {
-                Some(m) => Task::perform(m.client.clone().dismiss(id), Message::Dismissed),
+            Message::Dismiss(id) => match self.client() {
+                Some(c) => Task::perform(c.dismiss(id), Message::Dismissed),
                 None => Task::none(),
             },
             Message::Dismissed(r) => {
@@ -1523,10 +849,6 @@ impl App {
                     ));
                 }
                 Task::batch(t)
-            }
-            Message::ActivityMachineFilter(m) => {
-                self.activity_machine = m;
-                Task::none()
             }
 
             // ----- settings -----
@@ -1554,7 +876,7 @@ impl App {
                 Task::none()
             }
             Message::SaveSettings => {
-                let (Some(c), Some(s)) = (self.settings_client(), self.settings.merged()) else {
+                let (Some(c), Some(s)) = (self.client(), self.settings.merged()) else {
                     return Task::none();
                 };
                 if let Err(e) = s.validate() {
@@ -1579,7 +901,7 @@ impl App {
                 }
                 self.refresh()
             }
-            Message::RescanNow => match self.settings_client() {
+            Message::RescanNow => match self.client() {
                 Some(c) => Task::perform(c.scan(), Message::ScanRequested),
                 None => Task::none(),
             },
@@ -1599,7 +921,7 @@ impl App {
                 }
                 self.refresh()
             }
-            Message::DetectDrives => match self.settings_client() {
+            Message::DetectDrives => match self.client() {
                 Some(c) => Task::perform(c.detect(), Message::Detected),
                 None => Task::none(),
             },
@@ -1770,19 +1092,7 @@ impl App {
 
             // ----- reports and backup -----
             Message::Export(kind, format, problem_kind) => {
-                let client = if kind == ReportKind::GamesInventory {
-                    self.games_client()
-                } else if kind == ReportKind::Problems {
-                    self.problems_ui
-                        .machine
-                        .and_then(|idx| self.machines.get(idx))
-                        .map(|m| m.client.clone())
-                        .or_else(|| self.client())
-                        .or_else(|| self.machines.first().map(|m| m.client.clone()))
-                } else {
-                    self.client()
-                };
-                let Some(c) = client else {
+                let Some(c) = self.client() else {
                     return Task::none();
                 };
                 self.export = ExportState {
@@ -1795,7 +1105,7 @@ impl App {
                 )
             }
             Message::BackupCatalog => {
-                let Some(c) = self.settings_client() else {
+                let Some(c) = self.client() else {
                     return Task::none();
                 };
                 self.export = ExportState {
@@ -1925,7 +1235,7 @@ impl App {
     }
 
     fn resolve_local_path(&self, path: &str) -> Option<String> {
-        if self.client().as_ref().is_some_and(Client::is_local) {
+        if self.client.as_ref().is_some_and(Client::is_local) {
             return Some(path.to_string());
         }
         let maps = &self.settings.loaded.as_ref()?.open_folder.map;
@@ -2042,50 +1352,37 @@ fn trash_file(target: &str) -> Result<(), String> {
     }
 }
 
-fn now_rfc3339() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use mediaorg_api::settings::FolderMap;
 
     fn app(server: &str) -> App {
-        let mc = MachineConfig {
-            name: "test".into(),
+        let config = AppConfig {
             server: server.into(),
             token: "t".into(),
-        };
-        let config = AppConfig {
-            machine: vec![mc.clone()],
-            server: None,
-            token: None,
             theme: ThemeChoice::Dark,
         };
         App {
-            machines: vec![MachineState::from_config(mc)],
-            active_settings_machine: 0,
-            activity_machine: None,
+            client: Some(Client::new(server, "t")),
             settings: SettingsScreen::default(),
             config,
             setup: false,
             connecting: false,
             screen: Screen::Overview,
             error: None,
+            status: None,
+            drives: None,
             drive_focus: None,
+            problems: None,
+            activity: None,
             overview: Overview::default(),
             library: Library {
                 page: 1,
                 ..Default::default()
             },
-            games_ui: GamesUi {
-                page: 1,
-                ..Default::default()
-            },
             problems_ui: Problems::default(),
             posters: HashMap::new(),
-            game_covers: HashMap::new(),
             export: ExportState::default(),
         }
     }

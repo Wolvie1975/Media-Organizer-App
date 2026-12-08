@@ -11,9 +11,6 @@ pub enum Error {
 
     #[error("invalid value in catalog: {0}")]
     InvalidValue(String),
-
-    #[error("scan error: {0}")]
-    Scan(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

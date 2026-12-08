@@ -53,9 +53,7 @@ cp "$REPO/target/release/mediaorg" "$STAGE/bin/mediaorg"
 cp "$REPO/packaging/mediaorgd.service" \
    "$REPO/packaging/media-organizer.desktop" \
    "$REPO/packaging/media-organizer.svg" \
-   "$REPO/packaging/mediaorg-setup" \
    "$STAGE/packaging/"
-chmod +x "$STAGE/packaging/mediaorg-setup"
 
 tar -C "$TOPDIR/STAGE" -czf "$TOPDIR/SOURCES/$NAME-$VERSION.tar.gz" "$NAME-$VERSION"
 cp "$REPO/packaging/media-organizer.spec" "$TOPDIR/SPECS/"

@@ -5,12 +5,12 @@ use iced::widget::{
     Space, button, checkbox, column, pick_list, row, scrollable, text, text_input, toggler,
 };
 use iced::{Alignment, Element, Fill};
-use mediaorg_api::{Capability, DriveRole, ReportFormat, ReportKind, Settings};
+use mediaorg_api::{DriveRole, ReportFormat, ReportKind, Settings};
 
 use super::{badge, card, empty, heading, section};
 use crate::app::{App, Edit, Message};
 use crate::config::ThemeChoice;
-use crate::{format, style};
+use crate::format;
 
 const ROLES: [DriveRole; 3] = [DriveRole::Movies, DriveRole::Tv, DriveRole::Mixed];
 
@@ -32,112 +32,43 @@ pub fn view(app: &App) -> Element<'_, Message> {
         ..Default::default()
     });
 
-    // Machines (app side).
-    let mut machines_col = column![section("Machines")].spacing(10);
-    for (i, m) in app.machines.iter().enumerate() {
-        let mut status_row = row![].spacing(8).align_y(Alignment::Center);
-        if let Some(st) = &m.status {
-            for cap in &st.capabilities {
-                let label = match cap {
-                    Capability::Media => "media",
-                    Capability::Games => "games",
-                };
-                status_row = status_row.push(badge(label, super::color(0x4fc3d9)));
-            }
-        }
-        let contact = m
-            .last_contact
-            .as_deref()
-            .map(|t| format!("last contact {}", format::ago(t)))
-            .unwrap_or_else(|| "not contacted yet".into());
-        status_row = status_row.push(text(contact).size(12).style(text::secondary));
-        if let Some(res) = &m.test_result {
-            let msg = match res {
-                Ok(st) => format!("ok (v{})", st.version),
-                Err(e) => format!("failed: {e}"),
-            };
-            status_row = status_row.push(text(msg).size(12).style(text::secondary));
-        }
-
-        let mut row_inputs = row![
-            text_input("name", &m.config.name)
-                .on_input(move |v| Message::MachineNameChanged(i, v))
-                .padding(6)
-                .width(120),
-            text_input("http://host:8740", &m.config.server)
-                .on_input(move |v| Message::MachineServerChanged(i, v))
-                .padding(6)
-                .width(Fill),
-            text_input("token", &m.config.token)
-                .on_input(move |v| Message::MachineTokenChanged(i, v))
-                .secure(true)
-                .padding(6)
-                .width(160),
-            button(text(if m.testing { "Testing…" } else { "Test" }).size(12))
-                .style(button::secondary)
-                .on_press_maybe((!m.testing).then_some(Message::TestMachine(i))),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
-        if app.machines.len() > 1 {
-            row_inputs = row_inputs.push(
-                button(text("Remove").size(12))
-                    .style(button::text)
-                    .on_press(Message::RemoveMachine(i)),
-            );
-        }
-        machines_col = machines_col.push(column![row_inputs, status_row].spacing(4));
-    }
-
-    machines_col = machines_col.push(
-        row![
-            text_input("new name", &s.new_machine.name)
-                .on_input(Message::NewMachineName)
-                .padding(6)
-                .width(120),
-            text_input("http://gamerig.local:8740", &s.new_machine.server)
-                .on_input(Message::NewMachineServer)
-                .padding(6)
-                .width(Fill),
-            text_input("token", &s.new_machine.token)
-                .on_input(Message::NewMachineToken)
-                .secure(true)
-                .padding(6)
-                .width(160),
-            button(text("Add machine").size(12))
-                .style(button::secondary)
-                .on_press(Message::AddMachine),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
+    // Connection (app side).
+    col = col.push(
+        card(
+            column![
+                section("Connection"),
+                field(
+                    "Service address",
+                    text_input("http://localhost:8740", &s.server)
+                        .on_input(Message::ServerChanged)
+                        .padding(6)
+                ),
+                field(
+                    "Token",
+                    text_input("token", &s.token)
+                        .on_input(Message::TokenChanged)
+                        .secure(true)
+                        .padding(6)
+                ),
+                row![
+                    button(
+                        text(if app.connecting {
+                            "Connecting…"
+                        } else {
+                            "Reconnect"
+                        })
+                        .size(13)
+                    )
+                    .on_press_maybe((!app.connecting).then_some(Message::Connect)),
+                    hint("Saved in ~/.config/mediaorg/app.toml on this computer."),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(10),
+        )
+        .width(Fill),
     );
-
-    let mut machines_actions = row![
-        button(text("Save machines").size(13)).on_press(Message::SaveMachines),
-        hint("Saved in ~/.config/mediaorg/app.toml on this computer."),
-    ]
-    .spacing(12)
-    .align_y(Alignment::Center);
-    if let Some(note) = &s.machines_note {
-        machines_actions = machines_actions.push(hint(note));
-    }
-    machines_col = machines_col.push(machines_actions);
-    col = col.push(card(machines_col).width(Fill));
-
-    if app.machines.len() > 1 {
-        let mut tabs = row![text("Service settings for:").size(13).style(text::secondary)]
-            .spacing(8)
-            .align_y(Alignment::Center);
-        for (i, m) in app.machines.iter().enumerate() {
-            tabs = tabs.push(
-                button(text(&m.config.name).size(13))
-                    .padding([6, 12])
-                    .style(style::nav(app.active_settings_machine == i))
-                    .on_press(Message::SelectSettingsMachine(i)),
-            );
-        }
-        col = col.push(tabs);
-    }
 
     let Some(draft) = &s.draft else {
         col = col.push(empty("Loading service settings…"));
@@ -148,11 +79,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
     // Drives.
     let mut drives = column![section("Drives")].spacing(10);
-    let active_drives = app
-        .settings_machine()
-        .and_then(|m| m.drives.as_ref());
     for (i, d) in draft.drives.iter().enumerate() {
-        let live = active_drives.into_iter().flatten().find(|x| x.label == d.label);
+        let live = app.drives.iter().flatten().find(|x| x.label == d.label);
         let state = match live {
             Some(x) if x.mounted => badge("mounted", super::color(0x3fb37f)),
             Some(_) => badge("not mounted", super::color(0xe5534b)),
@@ -197,20 +125,15 @@ pub fn view(app: &App) -> Element<'_, Message> {
     );
     if let Some(cands) = &s.candidates {
         if cands.is_empty() {
-            drives = drives.push(hint("No drives found among the mounts (detection only works on the Linux server)."));
+            drives = drives.push(hint("No media drives found among the mounts (detection only works on the Linux server)."));
         }
         for (i, c) in cands.iter().enumerate() {
-            let sampled = if c.video_files_sampled > 0 {
-                format!(" · {} videos sampled", c.video_files_sampled)
-            } else {
-                String::new()
-            };
             let what = format!(
-                "{} · {} · suggested {}{}{}",
+                "{} · {} · suggested {} · {} videos sampled{}",
                 c.root,
                 c.fstype,
                 format::role(c.suggested_role),
-                sampled,
+                c.video_files_sampled,
                 c.known_label
                     .as_deref()
                     .map(|l| format!(" · already {l}"))
@@ -228,7 +151,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     col = col.push(card(drives).width(Fill));
 
     // Background service.
-    let st = app.settings_machine().and_then(|m| m.status.as_ref());
+    let st = app.status.as_ref();
     let manual = s.form.full_scan.trim() == "manual";
     let mut service = column![
         section("Background service"),
@@ -288,29 +211,23 @@ pub fn view(app: &App) -> Element<'_, Message> {
     );
     col = col.push(card(service).width(Fill));
 
-    let is_media = app
-        .settings_machine()
-        .is_none_or(|m| m.status.is_none() || m.has_capability(Capability::Media));
+    // Library rules.
+    col = col.push(
+        card(
+            column![
+                section("Library rules"),
+                field("Movie folders", text_input("Movies", &s.form.movie_dirs).on_input(|v| Message::Edit(Edit::MovieDirs(v))).padding(6)),
+                field("TV folders", text_input("TV Shows", &s.form.tv_dirs).on_input(|v| Message::Edit(Edit::TvDirs(v))).padding(6)),
+                field("File types", text_input("mkv, mp4, …", &s.form.extensions).on_input(|v| Message::Edit(Edit::Extensions(v))).padding(6)),
+                field("Ignore", text_input("**/Sample/**, …", &s.form.ignore).on_input(|v| Message::Edit(Edit::Ignore(v))).padding(6)),
+                hint("Comma-separated. Ignore patterns are globs matched against paths inside each drive."),
+            ]
+            .spacing(10),
+        )
+        .width(Fill),
+    );
 
-    if is_media {
-        // Library rules.
-        col = col.push(
-            card(
-                column![
-                    section("Library rules"),
-                    field("Movie folders", text_input("Movies", &s.form.movie_dirs).on_input(|v| Message::Edit(Edit::MovieDirs(v))).padding(6)),
-                    field("TV folders", text_input("TV Shows", &s.form.tv_dirs).on_input(|v| Message::Edit(Edit::TvDirs(v))).padding(6)),
-                    field("File types", text_input("mkv, mp4, …", &s.form.extensions).on_input(|v| Message::Edit(Edit::Extensions(v))).padding(6)),
-                    field("Ignore", text_input("**/Sample/**, …", &s.form.ignore).on_input(|v| Message::Edit(Edit::Ignore(v))).padding(6)),
-                    hint("Comma-separated. Ignore patterns are globs matched against paths inside each drive."),
-                ]
-                .spacing(10),
-            )
-            .width(Fill),
-        );
-
-        col = col.push(card(plex_section(app, draft)).width(Fill));
-    }
+    col = col.push(card(plex_section(app, draft)).width(Fill));
 
     // Open folder mapping.
     let mut maps = column![

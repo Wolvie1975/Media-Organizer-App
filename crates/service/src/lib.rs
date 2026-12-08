@@ -4,7 +4,6 @@
 pub mod api;
 pub mod config;
 pub mod detect;
-pub mod games;
 pub mod platform;
 pub mod plex;
 pub mod reports;
@@ -18,12 +17,6 @@ pub use state::{AppState, Shared};
 
 /// First start: with no drives configured, detect them and save the result.
 pub fn first_start_detection(state: &AppState) -> Result<()> {
-    if state.roles.games {
-        games::first_start_detection(state)?;
-    }
-    if !state.roles.media {
-        return Ok(());
-    }
     let mut settings = state.settings();
     if !settings.drives.is_empty() {
         return Ok(());

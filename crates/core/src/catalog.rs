@@ -10,10 +10,8 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use crate::model::{Drive, DriveRole, FileKind, FileRecord, NewFile};
 use crate::{Error, Result};
 
-mod games;
 mod library;
 mod plex;
-pub use games::{GameFilter, GameRecord, GameSortBy, NewGame, NewGameFile};
 pub use library::{DriveUsage, Problem, ShowUsage, TitleFilter, TitleKind, TitleRow};
 pub use plex::{PlexItem, PlexPart, PlexWatch};
 
@@ -64,38 +62,6 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX idx_files_show  ON files(title_id, season, episode);
     CREATE INDEX idx_plex_parts_host ON plex_parts(host_path);
     CREATE INDEX idx_activity_at ON activity(at);
-    "#,
-    // 2: games and game_files tables
-    r#"
-    CREATE TABLE games (
-      id INTEGER PRIMARY KEY,
-      source TEXT NOT NULL,
-      source_id TEXT NOT NULL,
-      title TEXT NOT NULL,
-      title_key TEXT NOT NULL,
-      kind TEXT NOT NULL,
-      system TEXT,
-      region TEXT,
-      platform TEXT,
-      runner TEXT,
-      install_path TEXT NOT NULL,
-      prefix_path TEXT,
-      size_bytes INTEGER,
-      disk_id INTEGER REFERENCES drives(id),
-      playtime_min INTEGER,
-      last_played INTEGER,
-      cover_path TEXT,
-      last_seen TEXT NOT NULL,
-      UNIQUE (source, source_id)
-    );
-    CREATE TABLE game_files (
-      game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
-      abs_path TEXT NOT NULL,
-      size_bytes INTEGER,
-      PRIMARY KEY (game_id, abs_path)
-    );
-    CREATE INDEX idx_games_title ON games(title_key);
-    CREATE INDEX idx_games_system ON games(system);
     "#,
 ];
 

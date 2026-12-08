@@ -3,7 +3,7 @@
 Name:           media-organizer
 Version:        %{?_version}%{!?_version:0.1.0}
 Release:        1%{?dist}
-Summary:        Catalog media drives and PC/emulated games (read-only)
+Summary:        Catalog media drives (read-only) and inspect Plex libraries
 
 License:        MIT
 URL:            https://github.com/Wolvie1975/Media-Organizer-App
@@ -32,7 +32,6 @@ the mediaorg desktop application.
 %install
 install -D -m 0755 bin/mediaorgd %{buildroot}%{_bindir}/mediaorgd
 install -D -m 0755 bin/mediaorg  %{buildroot}%{_bindir}/mediaorg
-install -D -m 0755 packaging/mediaorg-setup %{buildroot}%{_bindir}/mediaorg-setup
 
 sed 's|ExecStart=/usr/local/bin/mediaorgd|ExecStart=%{_bindir}/mediaorgd|' \
     packaging/mediaorgd.service > mediaorgd.service.rpm
@@ -97,7 +96,6 @@ sysctl -q -p %{_sysctldir}/90-mediaorg.conf >/dev/null 2>&1 || :
 %files
 %{_bindir}/mediaorgd
 %{_bindir}/mediaorg
-%{_bindir}/mediaorg-setup
 %{_unitdir}/mediaorgd.service
 %{_sysctldir}/90-mediaorg.conf
 %{_sysusersdir}/mediaorg.conf
@@ -109,20 +107,5 @@ sysctl -q -p %{_sysctldir}/90-mediaorg.conf >/dev/null 2>&1 || :
 %dir %attr(0750,mediaorg,mediaorg) %{_sharedstatedir}/mediaorg/reports
 
 %changelog
-* Sun Dec 06 2026 Media Organizer <noreply@example.com> - 0.2.4-1
-- Show clear empty-machine prompt on Overview/Drives and hide media search on games-only setups
-
-* Sun Dec 06 2026 Media Organizer <noreply@example.com> - 0.2.3-1
-- Detect gaming PC drives (/home, Steam libraries, ROM roots, external mounts)
-
-* Sun Dec 06 2026 Media Organizer <noreply@example.com> - 0.2.2-1
-- Show app version in window title/sidebar and add Skip for now on setup screen
-
-* Sun Dec 06 2026 Media Organizer <noreply@example.com> - 0.2.1-1
-- Hide Plex and media library rules on games-only machines
-
-* Sun Dec 06 2026 Media Organizer <noreply@example.com> - 0.2.0-1
-- v2: Linux PC & emulated games scanner, multi-machine app, and mediaorg-setup helper
-
 * Sat Dec 05 2026 Media Organizer <noreply@example.com> - 0.1.0-1
 - Initial RPM package for mediaorgd and mediaorg

@@ -5,18 +5,10 @@ use serde::{Deserialize, Serialize};
 
 pub use mediaorg_core::catalog::{TitleKind, TitleRow};
 pub use mediaorg_core::checks::ProblemKind;
-pub use mediaorg_core::model::{DriveRole, FileKind, GameKind, GameSource};
+pub use mediaorg_core::model::{DriveRole, FileKind};
 
 pub mod settings;
 pub use settings::Settings;
-
-/// Service capabilities advertised in `GET /status`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Capability {
-    Media,
-    Games,
-}
 
 /// `GET /status`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,15 +18,9 @@ pub struct Status {
     pub watching: bool,
     pub scanning: bool,
     pub last_scan: Option<String>,
-    #[serde(default)]
-    pub capabilities: Vec<Capability>,
     pub file_count: i64,
     pub movie_count: i64,
     pub show_count: i64,
-    #[serde(default)]
-    pub game_count: i64,
-    #[serde(default)]
-    pub rom_count: i64,
     pub problem_count: i64,
     /// Catalog database size.
     #[serde(default)]
@@ -321,11 +307,10 @@ pub enum ReportKind {
     Naming,
     Plex,
     Space,
-    GamesInventory,
 }
 
 impl ReportKind {
-    pub const ALL: [ReportKind; 9] = [
+    pub const ALL: [ReportKind; 8] = [
         ReportKind::Inventory,
         ReportKind::Problems,
         ReportKind::Duplicates,
@@ -334,7 +319,6 @@ impl ReportKind {
         ReportKind::Naming,
         ReportKind::Plex,
         ReportKind::Space,
-        ReportKind::GamesInventory,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -347,7 +331,6 @@ impl ReportKind {
             ReportKind::Naming => "naming",
             ReportKind::Plex => "plex",
             ReportKind::Space => "space",
-            ReportKind::GamesInventory => "games-inventory",
         }
     }
 
@@ -365,7 +348,6 @@ impl ReportKind {
             ReportKind::Naming => "Naming issues",
             ReportKind::Plex => "Plex mismatches",
             ReportKind::Space => "Space by drive",
-            ReportKind::GamesInventory => "Games inventory",
         }
     }
 
@@ -373,7 +355,7 @@ impl ReportKind {
     /// space, empty for all problems.
     pub fn problem_kinds(self) -> Option<Vec<ProblemKind>> {
         match self {
-            ReportKind::Inventory | ReportKind::Space | ReportKind::GamesInventory => None,
+            ReportKind::Inventory | ReportKind::Space => None,
             ReportKind::Problems => Some(vec![]),
             ReportKind::Duplicates => Some(vec![ProblemKind::Duplicate]),
             ReportKind::SplitShows => Some(vec![ProblemKind::SplitShow]),
@@ -408,134 +390,4 @@ pub struct ReportQuery {
     /// For `problems`: only this kind.
     pub problem_kind: Option<ProblemKind>,
     pub include_dismissed: Option<bool>,
-    /// For `games-inventory`: include installs > 20 GB never played or not played in a year.
-    pub big_unplayed: Option<bool>,
-}
-
-// ----- games -----
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum GameSort {
-    #[default]
-    Title,
-    Size,
-    LastPlayed,
-}
-
-/// Query string of `GET /games`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GameQuery {
-    pub q: Option<String>,
-    pub source: Option<GameSource>,
-    pub system: Option<String>,
-    pub kind: Option<GameKind>,
-    pub problems: Option<bool>,
-    pub initial: Option<String>,
-    pub sort: Option<GameSort>,
-    pub page: Option<u32>,
-    pub per_page: Option<u32>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GameSummary {
-    pub id: i64,
-    pub source: GameSource,
-    pub title: String,
-    pub title_key: String,
-    pub kind: GameKind,
-    pub system: Option<String>,
-    pub region: Option<String>,
-    pub platform: Option<String>,
-    pub runner: Option<String>,
-    pub install_path: String,
-    pub size_bytes: Option<i64>,
-    pub disk_id: Option<i64>,
-    pub disk_label: Option<String>,
-    pub playtime_min: Option<i64>,
-    pub last_played: Option<i64>,
-    pub has_cover: bool,
-    pub problem_count: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GamePage {
-    pub total: i64,
-    pub page: u32,
-    pub per_page: u32,
-    pub items: Vec<GameSummary>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GameFileInfo {
-    pub abs_path: String,
-    pub size_bytes: Option<i64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GameInstall {
-    pub id: i64,
-    pub source: GameSource,
-    pub source_id: String,
-    pub title: String,
-    pub kind: GameKind,
-    pub system: Option<String>,
-    pub region: Option<String>,
-    pub platform: Option<String>,
-    pub runner: Option<String>,
-    pub install_path: String,
-    pub prefix_path: Option<String>,
-    pub size_bytes: Option<i64>,
-    pub disk_id: Option<i64>,
-    pub disk_label: Option<String>,
-    pub playtime_min: Option<i64>,
-    pub last_played: Option<i64>,
-    pub has_cover: bool,
-    pub files: Vec<GameFileInfo>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GameDetail {
-    pub title: String,
-    pub title_key: String,
-    pub kind: GameKind,
-    pub system: Option<String>,
-    pub installs: Vec<GameInstall>,
-    pub problems: Vec<ProblemInfo>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ShelfCount {
-    pub key: String,
-    pub label: String,
-    pub count: i64,
-    pub total_bytes: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GameShelves {
-    pub by_source: Vec<ShelfCount>,
-    pub by_system: Vec<ShelfCount>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SourceBytes {
-    pub source: GameSource,
-    pub bytes: i64,
-    pub count: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DiskStorage {
-    pub disk_id: i64,
-    pub label: String,
-    pub root: String,
-    pub total_bytes: Option<i64>,
-    pub free_bytes: Option<i64>,
-    pub by_source: Vec<SourceBytes>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GameStorage {
-    pub disks: Vec<DiskStorage>,
 }

@@ -40,31 +40,22 @@ pub async fn run(state: Shared) {
             }
         };
 
+        let drives = state.db(|c| c.drives()).unwrap_or_default();
         let mut watched = 0;
-        if state.roles.media {
-            let drives = state.db(|c| c.drives()).unwrap_or_default();
-            for d in drives.iter().filter(|d| d.mounted) {
-                match debouncer.watch(&d.root, RecursiveMode::Recursive) {
-                    Ok(()) => watched += 1,
-                    Err(e) => state.log(
-                        "error",
-                        &format!(
-                            "{}: cannot watch {} ({e}); if this says 'no space left', raise fs.inotify.max_user_watches",
-                            d.label, d.root
-                        ),
+        for d in drives.iter().filter(|d| d.mounted) {
+            match debouncer.watch(&d.root, RecursiveMode::Recursive) {
+                Ok(()) => watched += 1,
+                Err(e) => state.log(
+                    "error",
+                    &format!(
+                        "{}: cannot watch {} ({e}); if this says 'no space left', raise fs.inotify.max_user_watches",
+                        d.label, d.root
                     ),
-                }
-            }
-        }
-        if state.roles.games {
-            for (path, mode) in game_watch_paths(&state) {
-                if debouncer.watch(&path, mode).is_ok() {
-                    watched += 1;
-                }
+                ),
             }
         }
         state.watching.store(watched > 0, Ordering::Relaxed);
-        tracing::info!("watching {watched} path(s)");
+        tracing::info!("watching {watched} drive(s)");
 
         loop {
             tokio::select! {
@@ -75,69 +66,15 @@ pub async fn run(state: Shared) {
                     if paths.is_empty() {
                         continue;
                     }
-                    if state.roles.media {
-                        let st = state.clone();
-                        if let Err(e) = blocking(move || scan::apply_paths(&st, &paths)).await {
-                            state.log("error", &format!("applying live changes failed: {e:#}"));
-                        }
-                    }
-                    if state.roles.games && !state.is_scanning() {
-                        crate::schedule::spawn_scan(&state);
+                    let st = state.clone();
+                    if let Err(e) = blocking(move || scan::apply_paths(&st, &paths)).await {
+                        state.log("error", &format!("applying live changes failed: {e:#}"));
                     }
                 }
             }
         }
         drop(debouncer);
     }
-}
-
-fn game_watch_paths(state: &crate::state::AppState) -> Vec<(PathBuf, RecursiveMode)> {
-    use crate::games::{expand_roots, faugus, heroic, resolve_user_homes, roms, steam};
-    let settings = state.settings();
-    let g = &settings.games;
-    let homes = resolve_user_homes(&g.users);
-    let mut out = Vec::new();
-    for h in &homes {
-        if g.steam {
-            for s in steam::steam_roots(h) {
-                let sa = s.join("steamapps");
-                if sa.is_dir() {
-                    out.push((sa, RecursiveMode::NonRecursive));
-                }
-            }
-        }
-        if g.heroic {
-            for hr in heroic::heroic_roots(h) {
-                out.push((hr, RecursiveMode::Recursive));
-            }
-        }
-        if g.faugus {
-            for fr in faugus::faugus_roots(h) {
-                out.push((fr, RecursiveMode::NonRecursive));
-            }
-        }
-        if g.retroarch {
-            for pl in roms::retroarch_playlist_dirs(h) {
-                out.push((pl, RecursiveMode::NonRecursive));
-            }
-        }
-        if g.esde {
-            for gl in roms::esde_gamelist_dirs(h) {
-                out.push((gl, RecursiveMode::Recursive));
-            }
-        }
-    }
-    for r in expand_roots(&g.rom_roots, &homes) {
-        if r.is_dir() {
-            out.push((r, RecursiveMode::Recursive));
-        }
-    }
-    for r in expand_roots(&g.loose_roots, &homes) {
-        if r.is_dir() {
-            out.push((r, RecursiveMode::NonRecursive));
-        }
-    }
-    out
 }
 
 fn collect_paths(res: DebounceEventResult) -> Vec<PathBuf> {

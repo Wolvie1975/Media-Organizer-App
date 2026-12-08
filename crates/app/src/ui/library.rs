@@ -31,12 +31,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         chip("TV".into(), LibFilter::Tv)
     ]
     .spacing(6);
-    for d in app
-        .media_machine()
-        .and_then(|m| m.drives.as_ref())
-        .into_iter()
-        .flatten()
-    {
+    for d in app.drives.iter().flatten() {
         chips = chips.push(chip(d.label.clone(), LibFilter::Drive(d.label.clone())));
     }
     chips = chips.push(chip("Has problems".into(), LibFilter::Problems));

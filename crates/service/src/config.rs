@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use mediaorg_api::{Capability, Settings};
-use serde::{Deserialize, Serialize};
+use mediaorg_api::Settings;
+use serde::Deserialize;
 
 pub const DEFAULT_CONFIG: &str = "/etc/mediaorg/config.toml";
 
@@ -15,38 +15,6 @@ pub struct Bootstrap {
     /// Catalog, settings, posters and reports. Default `/var/lib/mediaorg`.
     #[serde(default = "default_data_dir")]
     pub data_dir: PathBuf,
-    /// Which scanner roles this service runs. Missing table = media only.
-    #[serde(default)]
-    pub roles: RolesConfig,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct RolesConfig {
-    pub media: bool,
-    pub games: bool,
-}
-
-impl Default for RolesConfig {
-    fn default() -> Self {
-        Self {
-            media: true,
-            games: false,
-        }
-    }
-}
-
-impl RolesConfig {
-    pub fn capabilities(self) -> Vec<Capability> {
-        let mut caps = Vec::new();
-        if self.media {
-            caps.push(Capability::Media);
-        }
-        if self.games {
-            caps.push(Capability::Games);
-        }
-        caps
-    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -106,37 +74,4 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<()> {
     std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
     std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bootstrap_roles_default_to_media_only() {
-        let raw = r#"
-[api]
-token = "0123456789abcdef"
-"#;
-        let b: Bootstrap = toml::from_str(raw).unwrap();
-        assert!(b.roles.media);
-        assert!(!b.roles.games);
-        assert_eq!(b.roles.capabilities(), vec![Capability::Media]);
-    }
-
-    #[test]
-    fn bootstrap_roles_games_only() {
-        let raw = r#"
-[api]
-token = "0123456789abcdef"
-
-[roles]
-media = false
-games = true
-"#;
-        let b: Bootstrap = toml::from_str(raw).unwrap();
-        assert!(!b.roles.media);
-        assert!(b.roles.games);
-        assert_eq!(b.roles.capabilities(), vec![Capability::Games]);
-    }
 }

@@ -11,28 +11,26 @@ use crate::{format, style};
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let mut drives_col = column![].spacing(16).width(Fill);
-    let all_drives = app.all_drives();
-    let any_loaded = app.machines.iter().any(|m| m.drives.is_some());
-    if app.machines.is_empty() {
-        drives_col = drives_col.push(empty("No machines configured yet. Add one in Settings → Machines."));
-    } else if !any_loaded {
-        drives_col = drives_col.push(empty("Loading…"));
-    } else if all_drives.is_empty() {
-        drives_col = drives_col.push(empty("No drives configured. Add them in Settings."));
-    } else {
-        for (_machine, d) in all_drives {
-            drives_col = drives_col.push(drive_card(
-                d,
-                app.drive_focus.as_deref() == Some(d.label.as_str()),
-            ));
+    match &app.drives {
+        None => drives_col = drives_col.push(empty("Loading…")),
+        Some(d) if d.is_empty() => {
+            drives_col = drives_col.push(empty("No drives configured. Add them in Settings."))
+        }
+        Some(drives) => {
+            for d in drives {
+                drives_col = drives_col.push(drive_card(
+                    d,
+                    app.drive_focus.as_deref() == Some(d.label.as_str()),
+                ));
+            }
         }
     }
 
     let mut side = column![section("Needs attention")].spacing(8).width(340);
     let attention: Vec<_> = app
-        .merged_problems()
-        .into_iter()
-        .map(|mp| mp.problem)
+        .problems
+        .iter()
+        .flat_map(|p| &p.items)
         .filter(|p| {
             p.kind == ProblemKind::SplitShow
                 || p.kind == ProblemKind::WrongDrive
@@ -73,14 +71,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
     side = side
         .push(Space::new().height(12))
         .push(section("Recent activity"));
-    for ma in app.merged_activity().into_iter().take(10) {
-        let a = ma.entry;
+    for a in app.activity.iter().flatten().take(10) {
         side = side.push(
             column![
                 text(&a.message).size(12),
-                text(format!("{} · {}", ma.machine_name, format::ago(&a.at)))
-                    .size(11)
-                    .style(text::secondary)
+                text(format::ago(&a.at)).size(11).style(text::secondary)
             ]
             .spacing(1),
         );

@@ -11,16 +11,13 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use mediaorg_api::{
-    ActivityEntry, ActivityQuery, ApiError, DiskStorage, DriveCandidate, DriveInfo, FileInfo,
-    GameDetail, GameFileInfo, GameInstall, GamePage, GameQuery, GameShelves, GameSort,
-    GameStorage, GameSummary, PathMapSuggestion, PlexInfo, PlexStatus, PlexTestRequest,
-    PlexTestResult, PlexTokenRequest, ProblemCount, ProblemInfo, ProblemList, ProblemQuery,
-    ReportFormat, ReportKind, ReportQuery, ScanStarted, SeasonInfo, Settings, ShelfCount,
-    SourceBytes, SpaceBlock, Status, TitleDetail, TitleKind, TitlePage, TitleQuery, TitleRow,
-    TitleSummary,
+    ActivityEntry, ActivityQuery, ApiError, DriveCandidate, DriveInfo, FileInfo, PathMapSuggestion,
+    PlexInfo, PlexStatus, PlexTestRequest, PlexTestResult, PlexTokenRequest, ProblemCount,
+    ProblemInfo, ProblemList, ProblemQuery, ReportFormat, ReportKind, ReportQuery, ScanStarted,
+    SeasonInfo, Settings, SpaceBlock, Status, TitleDetail, TitleKind, TitlePage, TitleQuery,
+    TitleRow, TitleSummary,
 };
-use mediaorg_core::catalog::{GameFilter, GameRecord, GameSortBy, Problem, TitleFilter};
-use mediaorg_core::games::system_label;
+use mediaorg_core::catalog::{Problem, TitleFilter};
 use mediaorg_core::parser::{self, ParseRules, SUBTITLE_EXTS, parse_path};
 use mediaorg_core::{Drive, FileKind, FileRecord, normalize};
 
@@ -40,11 +37,6 @@ pub fn router(state: Shared) -> Router {
         .route("/titles", get(titles))
         .route("/titles/{title_id}", get(title_detail))
         .route("/posters/{title_id}", get(poster))
-        .route("/games", get(games_list))
-        .route("/games/shelves", get(games_shelves))
-        .route("/games/storage", get(games_storage))
-        .route("/games/covers/{id}", get(game_cover))
-        .route("/games/{id}", get(game_detail))
         .route("/problems", get(problems))
         .route("/problems/{id}/dismiss", post(dismiss))
         .route("/activity", get(activity))
@@ -84,22 +76,6 @@ fn not_found(what: &str) -> Error {
     Error(StatusCode::NOT_FOUND, format!("{what} not found"))
 }
 
-fn require_media(state: &crate::state::AppState) -> Result<(), Error> {
-    if state.roles.media {
-        Ok(())
-    } else {
-        Err(Error(StatusCode::NOT_FOUND, "role_disabled".into()))
-    }
-}
-
-fn require_games(state: &crate::state::AppState) -> Result<(), Error> {
-    if state.roles.games {
-        Ok(())
-    } else {
-        Err(Error(StatusCode::NOT_FOUND, "role_disabled".into()))
-    }
-}
-
 /// Constant-time comparison, so the token can't be guessed byte by byte.
 fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
@@ -123,27 +99,20 @@ async fn auth(State(state): State<Shared>, req: Request, next: Next) -> Response
 
 async fn status(State(state): State<Shared>) -> ApiResult<Status> {
     let st = state.clone();
-    let games_on = state.roles.games;
-    let (files, (movies, shows), (game_count, rom_count), problems, drives, catalog_bytes) =
-        blocking(move || {
-            st.db(|c| {
-                Ok((
-                    c.file_count(None)?,
-                    c.title_counts()?,
-                    if games_on {
-                        c.game_counts()?
-                    } else {
-                        (0, 0)
-                    },
-                    c.problem_counts()?,
-                    c.drives()?,
-                    c.size_bytes()?,
-                ))
-            })
+    let (files, (movies, shows), problems, drives, catalog_bytes) = blocking(move || {
+        st.db(|c| {
+            Ok((
+                c.file_count(None)?,
+                c.title_counts()?,
+                c.problem_counts()?,
+                c.drives()?,
+                c.size_bytes()?,
+            ))
         })
-        .await?;
+    })
+    .await?;
     let st = state.clone();
-    let plex = if state.roles.media && state.settings().plex.enabled {
+    let plex = if state.settings().plex.enabled {
         Some(blocking(move || plex::status(&st)).await?)
     } else {
         None
@@ -154,12 +123,9 @@ async fn status(State(state): State<Shared>) -> ApiResult<Status> {
         watching: state.is_watching(),
         scanning: state.is_scanning(),
         last_scan: drives.iter().filter_map(|d| d.last_scan.clone()).max(),
-        capabilities: state.roles.capabilities(),
         file_count: files,
         movie_count: movies,
         show_count: shows,
-        game_count,
-        rom_count,
         problem_count: problems.iter().map(|(_, n)| n).sum(),
         catalog_bytes,
         plex,
@@ -252,23 +218,12 @@ async fn drives(State(state): State<Shared>) -> ApiResult<Vec<DriveInfo>> {
 
 async fn detect_drives(State(state): State<Shared>) -> ApiResult<Vec<DriveCandidate>> {
     let settings = state.settings();
-    let media = state.roles.media;
-    let games = state.roles.games;
     let found = blocking(move || {
-        let mounts = platform::read_mounts();
-        let mut out = if media {
-            detect::detect(&mounts, &settings, platform::uuid_of_device)
-        } else {
-            Vec::new()
-        };
-        if games {
-            for c in crate::games::detect_game_candidates(&mounts, &settings, platform::uuid_of_device) {
-                if !out.iter().any(|x| x.root == c.root) {
-                    out.push(c);
-                }
-            }
-        }
-        Ok(out)
+        Ok(detect::detect(
+            &platform::read_mounts(),
+            &settings,
+            platform::uuid_of_device,
+        ))
     })
     .await?;
     Ok(Json(found))
@@ -307,7 +262,6 @@ fn summary(row: TitleRow, labels: &HashMap<i64, String>) -> TitleSummary {
 }
 
 async fn titles(State(state): State<Shared>, Query(q): Query<TitleQuery>) -> ApiResult<TitlePage> {
-    require_media(&state)?;
     let per_page = q
         .per_page
         .unwrap_or(DEFAULT_PER_PAGE)
@@ -408,7 +362,6 @@ async fn title_detail(
     State(state): State<Shared>,
     Path(title_id): Path<String>,
 ) -> ApiResult<TitleDetail> {
-    require_media(&state)?;
     let rules = state.rules();
     let st = state.clone();
     let id = title_id.clone();
@@ -650,7 +603,6 @@ async fn poster(
     State(state): State<Shared>,
     Path(title_id): Path<String>,
 ) -> Result<Response, Error> {
-    require_media(&state)?;
     if !state.settings().plex.enabled {
         return Err(not_found("poster"));
     }
@@ -689,14 +641,12 @@ async fn poster(
 }
 
 async fn plex_status(State(state): State<Shared>) -> ApiResult<PlexStatus> {
-    require_media(&state)?;
     let st = state.clone();
     Ok(Json(blocking(move || plex::status(&st)).await?))
 }
 
 /// Body optional: without one, tests the saved address and token.
 async fn plex_test(State(state): State<Shared>, body: Bytes) -> ApiResult<PlexTestResult> {
-    require_media(&state)?;
     let req: PlexTestRequest = if body.iter().all(u8::is_ascii_whitespace) {
         PlexTestRequest::default()
     } else {
@@ -709,7 +659,6 @@ async fn plex_token(
     State(state): State<Shared>,
     Json(req): Json<PlexTokenRequest>,
 ) -> Result<StatusCode, Error> {
-    require_media(&state)?;
     let st = state.clone();
     let token = req.token.trim().to_string();
     blocking(move || st.db(|c| c.set_secret(plex::TOKEN_KEY, &token))).await?;
@@ -726,7 +675,6 @@ async fn plex_token(
 
 /// Sync now and return the status after it (errors are in `status.error`).
 async fn plex_sync(State(state): State<Shared>) -> ApiResult<PlexStatus> {
-    require_media(&state)?;
     if !state.settings().plex.enabled {
         return Err(Error(
             StatusCode::CONFLICT,
@@ -739,7 +687,6 @@ async fn plex_sync(State(state): State<Shared>) -> ApiResult<PlexStatus> {
 }
 
 async fn plex_suggest(State(state): State<Shared>) -> ApiResult<Vec<PathMapSuggestion>> {
-    require_media(&state)?;
     let st = state.clone();
     Ok(Json(blocking(move || plex::suggest(&st)).await?))
 }
@@ -766,25 +713,15 @@ async fn report(
     Query(q): Query<ReportQuery>,
 ) -> Result<Response, Error> {
     let kind = ReportKind::from_slug(&kind).ok_or_else(|| not_found("report"))?;
-    if kind == ReportKind::GamesInventory {
-        require_games(&state)?;
-    } else if kind != ReportKind::Problems {
-        require_media(&state)?;
-    }
     let format = q.format.unwrap_or_default();
     let st = state.clone();
-    let big_unplayed = q.big_unplayed.unwrap_or(false);
     let body = blocking(move || {
-        let r = if kind == ReportKind::GamesInventory {
-            reports::build_games_inventory(&st, big_unplayed)?
-        } else {
-            reports::build(
-                &st,
-                kind,
-                q.problem_kind,
-                q.include_dismissed.unwrap_or(false),
-            )?
-        };
+        let r = reports::build(
+            &st,
+            kind,
+            q.problem_kind,
+            q.include_dismissed.unwrap_or(false),
+        )?;
         Ok(reports::render(&r, format))
     })
     .await?;
@@ -820,245 +757,4 @@ async fn backup(State(state): State<Shared>) -> Result<Response, Error> {
         chrono::Local::now().format("%Y-%m-%d")
     );
     Ok(attachment("application/vnd.sqlite3", &name, bytes))
-}
-
-// ----- games -----
-
-fn game_summary(
-    g: GameRecord,
-    drives: &HashMap<i64, String>,
-    problems: &HashMap<String, i64>,
-) -> GameSummary {
-    let tid = format!("g-{}", g.title_key);
-    let problem_count = problems.get(&tid).copied().unwrap_or(0);
-    let disk_label = g.disk_id.and_then(|id| drives.get(&id).cloned());
-    let has_cover = g.cover_path.as_deref().is_some_and(|p| !p.is_empty());
-    GameSummary {
-        id: g.id,
-        source: g.source,
-        title: g.title,
-        title_key: g.title_key,
-        kind: g.kind,
-        system: g.system,
-        region: g.region,
-        platform: g.platform,
-        runner: g.runner,
-        install_path: g.install_path,
-        size_bytes: g.size_bytes,
-        disk_id: g.disk_id,
-        disk_label,
-        playtime_min: g.playtime_min,
-        last_played: g.last_played,
-        has_cover,
-        problem_count,
-    }
-}
-
-async fn games_list(
-    State(state): State<Shared>,
-    Query(q): Query<GameQuery>,
-) -> ApiResult<GamePage> {
-    require_games(&state)?;
-    let page = q.page.unwrap_or(1).max(1);
-    let per_page = q.per_page.unwrap_or(DEFAULT_PER_PAGE).clamp(1, MAX_PER_PAGE);
-    let sort = match q.sort.unwrap_or_default() {
-        GameSort::Title => GameSortBy::Title,
-        GameSort::Size => GameSortBy::Size,
-        GameSort::LastPlayed => GameSortBy::LastPlayed,
-    };
-    let filter = GameFilter {
-        q: q.q.filter(|s| !s.trim().is_empty()),
-        source: q.source,
-        system: q.system.filter(|s| !s.trim().is_empty()),
-        kind: q.kind,
-        problems_only: q.problems.unwrap_or(false),
-        initial: q.initial.filter(|s| !s.trim().is_empty()),
-        sort,
-    };
-    let st = state.clone();
-    let (total, rows, drives, problems) = blocking(move || {
-        st.db(|c| {
-            let (total, rows) = c.query_games(&filter, page, per_page)?;
-            let drives: HashMap<i64, String> =
-                c.drives()?.into_iter().map(|d| (d.id, d.label)).collect();
-            let problems = c.game_problem_counts_by_title_id()?;
-            Ok((total, rows, drives, problems))
-        })
-    })
-    .await?;
-
-    let items = rows
-        .into_iter()
-        .map(|g| game_summary(g, &drives, &problems))
-        .collect();
-    Ok(Json(GamePage {
-        total,
-        page,
-        per_page,
-        items,
-    }))
-}
-
-async fn game_detail(State(state): State<Shared>, Path(id): Path<i64>) -> ApiResult<GameDetail> {
-    require_games(&state)?;
-    let st = state.clone();
-    let (main, installs_raw, drives, problems) = blocking(move || {
-        st.db(|c| {
-            let main = c.game_by_id(id)?;
-            let Some(ref g) = main else {
-                return Ok((None, Vec::new(), HashMap::new(), Vec::new()));
-            };
-            let same = c.games_by_title_key(&g.title_key)?;
-            let mut installs = Vec::with_capacity(same.len());
-            for inst in same {
-                let files = c.game_files(inst.id)?;
-                installs.push((inst, files));
-            }
-            let drives: HashMap<i64, String> =
-                c.drives()?.into_iter().map(|d| (d.id, d.label)).collect();
-            let tid = format!("g-{}", g.title_key);
-            let problems = c.problems_for_title(&tid)?;
-            Ok((main, installs, drives, problems))
-        })
-    })
-    .await?;
-
-    let main = main.ok_or_else(|| not_found("game"))?;
-    let installs = installs_raw
-        .into_iter()
-        .map(|(g, files)| GameInstall {
-            id: g.id,
-            source: g.source,
-            source_id: g.source_id,
-            title: g.title,
-            kind: g.kind,
-            system: g.system,
-            region: g.region,
-            platform: g.platform,
-            runner: g.runner,
-            install_path: g.install_path,
-            prefix_path: g.prefix_path,
-            size_bytes: g.size_bytes,
-            disk_id: g.disk_id,
-            disk_label: g.disk_id.and_then(|id| drives.get(&id).cloned()),
-            playtime_min: g.playtime_min,
-            last_played: g.last_played,
-            has_cover: g.cover_path.as_deref().is_some_and(|p| !p.is_empty()),
-            files: files
-                .into_iter()
-                .map(|(abs_path, size_bytes)| GameFileInfo {
-                    abs_path,
-                    size_bytes,
-                })
-                .collect(),
-        })
-        .collect();
-
-    let problems = problems
-        .into_iter()
-        .map(|p| ProblemInfo {
-            id: p.id,
-            kind: p.kind,
-            title_id: p.title_id,
-            title: Some(main.title.clone()),
-            detail: p.detail,
-            file_ids: p.file_ids,
-            created: p.created,
-            dismissed: p.dismissed,
-        })
-        .collect();
-
-    Ok(Json(GameDetail {
-        title: main.title,
-        title_key: main.title_key,
-        kind: main.kind,
-        system: main.system,
-        installs,
-        problems,
-    }))
-}
-
-async fn games_shelves(State(state): State<Shared>) -> ApiResult<GameShelves> {
-    require_games(&state)?;
-    let st = state.clone();
-    let (sources, systems) = blocking(move || st.db(|c| c.games_shelves())).await?;
-    let by_source = sources
-        .into_iter()
-        .map(|(s, count, total_bytes)| ShelfCount {
-            key: s.as_str().to_string(),
-            label: s.label().to_string(),
-            count,
-            total_bytes,
-        })
-        .collect();
-    let by_system = systems
-        .into_iter()
-        .map(|(slug, count, total_bytes)| ShelfCount {
-            label: system_label(&slug).to_string(),
-            key: slug,
-            count,
-            total_bytes,
-        })
-        .collect();
-    Ok(Json(GameShelves {
-        by_source,
-        by_system,
-    }))
-}
-
-async fn games_storage(State(state): State<Shared>) -> ApiResult<GameStorage> {
-    require_games(&state)?;
-    let st = state.clone();
-    let (drives, rows) = blocking(move || st.db(|c| Ok((c.drives()?, c.games_storage()?)))).await?;
-    let mut by_disk: HashMap<i64, Vec<SourceBytes>> = HashMap::new();
-    for (disk_id, source, bytes, count) in rows {
-        by_disk
-            .entry(disk_id)
-            .or_default()
-            .push(SourceBytes {
-                source,
-                bytes,
-                count,
-            });
-    }
-    let disks = drives
-        .into_iter()
-        .map(|d| DiskStorage {
-            disk_id: d.id,
-            label: d.label,
-            root: d.root,
-            total_bytes: d.total_bytes,
-            free_bytes: d.free_bytes,
-            by_source: by_disk.remove(&d.id).unwrap_or_default(),
-        })
-        .collect();
-    Ok(Json(GameStorage { disks }))
-}
-
-async fn game_cover(State(state): State<Shared>, Path(id): Path<i64>) -> Result<Response, Error> {
-    require_games(&state)?;
-    let st = state.clone();
-    let game = blocking(move || st.db(|c| c.game_by_id(id)))
-        .await?
-        .ok_or_else(|| not_found("cover"))?;
-    let cover_path = game.cover_path.ok_or_else(|| not_found("cover"))?;
-    let bytes = tokio::fs::read(&cover_path)
-        .await
-        .map_err(|_| not_found("cover"))?;
-    let lower = cover_path.to_ascii_lowercase();
-    let ct = if lower.ends_with(".png") {
-        "image/png"
-    } else if lower.ends_with(".webp") {
-        "image/webp"
-    } else {
-        "image/jpeg"
-    };
-    Ok((
-        [
-            (header::CONTENT_TYPE, ct),
-            (header::CACHE_CONTROL, "max-age=86400"),
-        ],
-        bytes,
-    )
-        .into_response())
 }
